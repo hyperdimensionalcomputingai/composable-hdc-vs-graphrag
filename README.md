@@ -9,13 +9,13 @@ Still, real retrieval problems are often messier than an exact path. What if you
 This repository is a minimal, self-contained companion for exploring a complementary approach: **structural hypervectors** from hyperdimensional computing (HDC). Every query runs over a [curated mentorship network of Nobel laureates](data/) (3,447 scholars and 5,566 directed mentorships), centred on this cluster of early quantum and nuclear physicists:
 
 <p align="center">
-  <img src="assets/mentorship-subgraph.jpg" alt="Mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 solid MENTORED arrows and one dashed spurious MENTORED? arrow from Niels Bohr to James Chadwick" width="560" />
+  <img src="assets/mentorship-subgraph.jpg" alt="Ground-truth mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 directed MENTORED arrows" width="560" />
 </p>
 
-Two details stand out right away:
+Two details stand out in this ground-truth graph:
 
 - **Niels Bohr** and **Max Born** have no direct edge between them, yet they occupy the same structural neighbourhood (sharing J.J. Thomson as a mentor, and Werner Heisenberg, Wolfgang Pauli, and four other mentees).
-- The dashed **spurious edge** from **Niels Bohr** to **James Chadwick** (who was actually mentored by Rutherford and Geiger) illustrates a subtle trap: a single misattributed relationship can break a strict GraphRAG traversal, whereas structural hypervectors stay robust to noise in the paths, as we'll demonstrate in the queries below.
+- **James Chadwick** was mentored by Rutherford and Geiger, not Bohr. If a user or agent queries this clean graph with four remembered or extracted clues and gets one wrong (for example, listing Chadwick as Bohr's mentee), a strict GraphRAG traversal returns nothing, whereas structural hypervectors still recover Bohr from the remaining three clues.
 
 ## The high-level vision: two lenses over one copy of your data
 
