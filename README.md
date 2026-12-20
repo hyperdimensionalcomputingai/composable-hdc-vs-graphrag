@@ -42,8 +42,8 @@ For a laureate's hybrid property hypervector (`p2_hybrid_hv`), we bind discrete 
 
 ```math
 \begin{aligned}
-P_{\mathrm{Bohr}} =
-  &\bigl(r_{\mathrm{category}} \otimes h_{\mathrm{Physics}}\bigr) \\[4pt]
+P_{\mathrm{Bohr}} ={}&
+  \bigl(r_{\mathrm{category}} \otimes h_{\mathrm{Physics}}\bigr) \\[4pt]
   &\oplus \bigl(r_{\mathrm{birth\text{-}country}} \otimes h_{\mathrm{Denmark}}\bigr) \\[4pt]
   &\oplus \bigl(r_{\mathrm{birth\text{-}city}} \otimes h_{\mathrm{Copenhagen}}\bigr) \\[4pt]
   &\oplus \bigl(r_{\mathrm{affiliation}} \otimes h_{\mathrm{Copenhagen\ University}}\bigr) \\[4pt]
@@ -54,12 +54,14 @@ P_{\mathrm{Bohr}} =
 For a scholar's structural hypervector (`s1_structure_hv`), we pair each scholar's orthogonal identity hypervector (`s0_identity_hv`) with two directional roles ($r_{\mathrm{mentor}}$ for incoming edges, $r_{\mathrm{mentee}}$ for outgoing edges):
 
 ```math
-S_{\mathrm{Bohr}} =
-\bigl(r_{\mathrm{mentor}} \otimes h_{\mathrm{Thomson}}\bigr)
-\oplus \bigl(r_{\mathrm{mentor}} \otimes h_{\mathrm{Rutherford}}\bigr)
-\oplus \bigl(r_{\mathrm{mentee}} \otimes h_{\mathrm{Heisenberg}}\bigr)
-\oplus \bigl(r_{\mathrm{mentee}} \otimes h_{\mathrm{Pauli}}\bigr)
-\oplus \dots
+\begin{aligned}
+S_{\mathrm{Bohr}} ={}&
+  \bigl(r_{\mathrm{mentor}} \otimes h_{\mathrm{Thomson}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{mentor}} \otimes h_{\mathrm{Rutherford}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{mentee}} \otimes h_{\mathrm{Heisenberg}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{mentee}} \otimes h_{\mathrm{Pauli}}\bigr) \\[4pt]
+  &\oplus \dots
+\end{aligned}
 ```
 
 Non-laureates (2,721 of 3,447 rows) carry no birthplace, affiliation, or prize motivation in the source dataset, so `t2_text_emb`, `p1_cat_hv`, and `p2_hybrid_hv` store Arrow `NULL` for those rows (and `s1_structure_hv` stores `NULL` for the 73 isolated scholars with zero edges). Both LanceDB vector search and DataProbe's 3D Embeddings viewer natively skip `NULL` rows, keeping the 726 laureates spread cleanly across the 3D canvas instead of squishing them against a single stacked placeholder point. In `s1_structure_hv`, connected non-laureates such as **Arnold Sommerfeld** and **Viktor Weisskopf** still have rich representations purely from their `MENTORED` edges.
