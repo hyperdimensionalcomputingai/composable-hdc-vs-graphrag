@@ -1,16 +1,27 @@
-# Multi-Lens Hypervectors and GraphRAG over One Lance Store
+# Multi-Lens Hypervector + GraphRAG
 
-When you work with connected data, no single representation answers every question well. A dense text embedding captures broad topical similarity across biographies, a structured property hypervector lets you compose exact attribute constraints with semantic text without SQL glue, a structural hypervector encodes who connects to whom in the network, and a property graph gives you exact, verifiable path traversals.
+Most GraphRAG pipelines rely on two tools: text embeddings to find starting nodes and graph traversal to follow edges. In this repo, we add two hyperdimensional computing (HDC) representations directly onto the same Lance node table: property hypervectors for composable attribute and text search, and structural hypervectors for encoding local graph topology. Comparing all four lenses on one dataset shows where each approach shines and how they reinforce one another.
 
-This companion repository demonstrates all of these **lenses over one single copy of your data** in [Lance](https://lance.org/), combining [TorchHD](https://torchhd.readthedocs.io/) (`int16` MAP algebra), [LanceDB](https://lancedb.com/) (exact dot-product and cosine search with no index required), [lance-csr](https://lance-csr.hdclabs.ai/) (in-process openCypher traversal), and [DataProbe](https://dataprobe.hdclabs.ai/) (interactive 3D hyperspace + graph exploration).
+This repository demonstrates all of these **lenses over one single copy of your data** stored in [Lance](https://lance.org/) format. The stack includes:
+- [TorchHD](https://torchhd.readthedocs.io/) (`int16` MAP algebra),
+- [LanceDB](https://lancedb.com/) (exact dot-product and cosine search with no index required),
+- [lance-csr](https://lance-csr.hdclabs.ai/) (in-process openCypher traversal)
+- [DataProbe](https://dataprobe.hdclabs.ai/) (interactive 3D hyperspace + graph exploration).
 
-Everything runs over a [curated mentorship network of Nobel laureates](data/) containing **3,447 scholars** (**726 Nobel laureates** with rich structured metadata + prize motivations, and **2,721 non-laureates** whose source records contain only their name) and **5,566 directed `MENTORED` relationships**, centred on this early quantum and nuclear physics cluster:
+We demonstrate the idea over a [curated mentorship network of Nobel laureates](data/) containing **3,447 scholars** (**726 Nobel laureates** with rich structured metadata + prize motivations, and **2,721 non-laureates** whose source records contain only their name) and **5,566 directed `MENTORED` relationships**, centred on this early quantum and nuclear physics cluster:
 
 <p align="center">
   <img src="assets/mentorship-subgraph.jpg" alt="Ground-truth mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 directed MENTORED arrows" width="560" />
 </p>
 
 ## Six vector columns over one `Scholar` table
+
+We compare four families of vector representations over the same records, each serving a distinct role:
+
+- **Text embeddings (`t1_`, `t2_`):** Dense 768-dimensional Nomic vectors over concatenated node text. Used for broad topical similarity and Naive GraphRAG entity resolution, though individual fields blend into one opaque vector.
+- **Property hypervectors (`p1_`, `p2_`):** 4,096-dimensional `int16` MAP hypervectors built by binding explicit attribute roles to their values and bundling them together (and, in `p2_`, adding a Rademacher-projected embedding of the prize motivation). Used for composable attribute and semantic search without writing SQL filters.
+- **Identity hypervectors (`s0_`):** Independent random bipolar signatures, one per scholar, that are mutually near-orthogonal. Paired with structural hypervectors, they act as algebraic lookup keys so unbinding a neighbourhood recovers exact scholar rows at query time.
+- **Structural hypervectors (`s1_`):** Bundled directed neighbourhoods built by binding each neighbour's identity hypervector to a `MENTOR` or `MENTEE` role. Used to discover structurally similar scholars with no direct edge between them, unbind exact neighbours, and survive partial or conflicting relational clues.
 
 All six columns live on the exact same `Scholar.lance` table alongside scalar attributes and the `MENTORED.lance` edge table. Their prefixes (`t1_`, `t2_`, `p1_`, `p2_`, `s0_`, `s1_`) keep them cleanly grouped in DataProbe's Embeddings dropdown:
 
@@ -99,9 +110,11 @@ The first build downloads the quantized Nomic model (`nomic-ai/nomic-embed-text-
 
 </details>
 
-## Explore all six columns in DataProbe
+## Explore all six vector columns in DataProbe
 
-Open `nobel_network/` directly in [DataProbe](https://github.com/hyperdimensionalcomputingai/DataProbe):
+[DataProbe](https://dataprobe.hdclabs.ai/) ([source on GitHub](https://github.com/hyperdimensionalcomputingai/DataProbe)) is HDC Labs' open-source desktop app for visually exploring local Lance datasets as tables, property graphs, and vector spaces without copying your data. Its built-in **Embeddings** viewer automatically detects every fixed-size vector and hypervector column in `Scholar.lance`, projects the points into an interactive 3D space (via randomized SVD), and computes exact nearest neighbours by cosine similarity in the original full dimensionality so you can jump straight between 3D hyperspace and the underlying graph.
+
+Open `nobel_network/` directly in DataProbe:
 
 1. Map `Scholar.id` as the node key and `MENTORED.mentor_id` $\to$ `MENTORED.mentee_id` as the directed relationship.
 2. In the **Embeddings** 3D view, switch through `s0_identity_hv` (uniform noise), `t1_text_emb` and `t2_text_emb` (topic clusters), `p1_cat_hv` and `p2_hybrid_hv` (structured attribute clusters), and `s1_structure_hv` (radiating mentorship filaments).
