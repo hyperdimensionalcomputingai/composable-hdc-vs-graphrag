@@ -28,7 +28,7 @@ All six columns live on the exact same `Scholar.lance` table alongside scalar at
 | Column | Type | What it encodes | Key insight on Niels Bohr |
 |---|---|---|---|
 | `t1_text_emb` | `float32[768]` | Nomic embedding of concatenated profile text **with** scholar name (non-laureates embed bare name) | **Aage N. Bohr** #1 (`0.904`) — boosted by shared surname (similarly, Max Born gets Max Planck & Max von Laue #1–#2) |
-| `t2_text_emb` | `float32[768]` | Nomic embedding of concatenated profile text **without** scholar name (non-laureates share one empty-profile embedding) | **Max Planck** #1 (`0.906`), **Lawrence Bragg** #2 (`0.904`) — pure topic and era similarity |
+| `t2_text_emb` | `float32[768]` | Nomic embedding of concatenated profile text **without** scholar name (`NULL` for metadata-free non-laureates) | **Max Planck** #1 (`0.906`), **Lawrence Bragg** #2 (`0.904`) — pure topic and era similarity |
 | `p1_cat_hv` | `float16[4096]` | `int16` MAP bundle of discrete key-value roles (`category`, `birth_country`, `birth_city`, `affiliation`, `affiliation_country`); no name | **Aage N. Bohr** #1 (`0.799`) from shared Danish Physics attributes; other Danish laureates tie around `0.60` |
 | `p2_hybrid_hv` | `float16[4096]` | `p1_cat_hv` $\oplus$ $(r_{\mathrm{motivation}} \otimes \mathrm{Rademacher}(\mathrm{motivation}))$ | **Aage N. Bohr** #1 (`0.764`), while Rademacher-projected motivation text breaks ties and surfaces domain peers like Ben R. Mottelson |
 | `s0_identity_hv` | `float16[4096]` | Random bipolar `int16` signature $h_u \in \{-1, +1\}^{4096}$ per scholar | Uniform near-orthogonal noise cloud — the lookup key paired with `s1_structure_hv` |
@@ -60,7 +60,7 @@ S_{\mathrm{Bohr}} =
 \oplus \dots
 ```
 
-Non-laureates (2,721 of 3,447 rows) carry no birthplace, affiliation, or prize motivation in the source dataset. In `p1_cat_hv` and `p2_hybrid_hv`, they receive a single unit-scale `non_laureate` marker that is near-orthogonal to all laureate roles (preventing zero-norm vectors in cosine search and 3D SVD projections). In `s1_structure_hv`, however, non-laureates such as **Arnold Sommerfeld** and **Viktor Weisskopf** have rich neighbourhoods purely from their `MENTORED` edges.
+Non-laureates (2,721 of 3,447 rows) carry no birthplace, affiliation, or prize motivation in the source dataset, so `t2_text_emb`, `p1_cat_hv`, and `p2_hybrid_hv` store Arrow `NULL` for those rows (and `s1_structure_hv` stores `NULL` for the 73 isolated scholars with zero edges). Both LanceDB vector search and DataProbe's 3D Embeddings viewer natively skip `NULL` rows, keeping the 726 laureates spread cleanly across the 3D canvas instead of squishing them against a single stacked placeholder point. In `s1_structure_hv`, connected non-laureates such as **Arnold Sommerfeld** and **Viktor Weisskopf** still have rich representations purely from their `MENTORED` edges.
 
 ## Five retrieval patterns: Naive GraphRAG vs. Property-HV vs. Structural HDC
 

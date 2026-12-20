@@ -79,8 +79,6 @@ ROLE_BIRTH_CITY = role_hv("birth_city")
 ROLE_AFFILIATION = role_hv("affiliation")
 ROLE_AFFILIATION_COUNTRY = role_hv("affiliation_country")
 ROLE_MOTIVATION = role_hv("motivation")
-ROLE_STATUS = role_hv("status")
-NON_LAUREATE_MARKER = torchhd.bind(ROLE_STATUS, token_hv("status", "non_laureate"))
 
 
 @lru_cache(maxsize=1)
@@ -111,15 +109,17 @@ def bundle_all(vectors) -> torch.Tensor:
     return acc
 
 
-def encode_categorical_property(record: dict) -> torch.Tensor:
+def encode_categorical_property(record: dict) -> torch.Tensor | None:
     """Encode a Scholar's discrete categorical fields into an int16 MAP hypervector (p1).
 
-    Non-laureates lack prize, birthplace, and affiliation metadata in the source dataset,
-    so they receive NON_LAUREATE_MARKER (unit-scale, orthogonal to all laureate roles)
-    to avoid zero-norm vectors in cosine search and 3D SVD projections.
+    Returns None (stored as Arrow NULL) for non-laureates, who lack prize, birthplace, and
+    affiliation metadata in the source data. Giving all 2,721 non-laureates an identical
+    placeholder vector would stack 79% of rows on one coordinate, hijacking PC1 in DataProbe's
+    3D SVD projection and compressing the 726 laureates into a narrow band. Both LanceDB
+    vector search and DataProbe's Embeddings viewer skip NULL rows cleanly.
     """
     if record["type"] != "laureate":
-        return NON_LAUREATE_MARKER
+        return None
 
     terms: list[torch.Tensor] = []
     bp = record.get("birthPlace") or {}
@@ -152,16 +152,24 @@ def encode_categorical_property(record: dict) -> torch.Tensor:
     return bundle_all(terms)
 
 
-def encode_hybrid_property(cat_hv: torch.Tensor, motivation_emb) -> torch.Tensor:
+def encode_hybrid_property(cat_hv: torch.Tensor | None, motivation_emb) -> torch.Tensor | None:
     """Combine categorical property_hv (p1) with a Rademacher-projected motivation vector (p2)."""
+    if cat_hv is None:
+        return None
     if motivation_emb is None:
         return cat_hv
     mot_hv = torchhd.bind(ROLE_MOTIVATION, project_text_embedding(motivation_emb))
     return torchhd.bundle(cat_hv, mot_hv)
 
 
-def encode_structure_row(mentors: list[int], mentees: list[int]) -> torch.Tensor:
-    """Encode one Scholar's directed MENTORED neighbourhood into an int16 MAP hypervector (s1)."""
+def encode_structure_row(mentors: list[int], mentees: list[int]) -> torch.Tensor | None:
+    """Encode one Scholar's directed MENTORED neighbourhood into an int16 MAP hypervector (s1).
+
+    Returns None (stored as Arrow NULL) for isolated scholars with zero MENTORED edges so
+    they do not sit as zero-norm placeholder points at the origin in DataProbe's 3D view.
+    """
+    if not mentors and not mentees:
+        return None
     acc = torch.zeros(DIM, dtype=torch.int16)
     for mentor_id in mentors:
         acc = torchhd.bundle(acc, torchhd.bind(MENTOR, identity_hv(mentor_id)))
@@ -181,32 +189,43 @@ def validate_exact_float16(vec: torch.Tensor) -> None:
 
 
 class Float16ColumnBuilder:
-    """Stream int16 hypervectors into a PyArrow FixedSizeList<float16>[DIM] column.
+    """Stream nullable int16 hypervectors into a PyArrow FixedSizeList<float16>[DIM] column.
 
     Converts in ARROW_BATCH_SIZE chunks so we never materialize an N x D PyTorch tensor,
-    while checking that every coordinate fits losslessly inside float16.
+    while preserving Arrow NULLs for rows without metadata or edges and checking that every
+    non-null coordinate fits losslessly inside float16.
     """
 
     def __init__(self) -> None:
-        self._chunks: list[pa.Array] = []
+        self._chunks: list[pa.FixedSizeListArray] = []
         self._batch: list[torch.Tensor] = []
+        self._null_mask: list[bool] = []
+        self._zero_filler = torch.zeros(DIM, dtype=torch.float16)
 
-    def append(self, vec: torch.Tensor) -> None:
-        validate_exact_float16(vec)
-        self._batch.append(vec.half())
+    def append(self, vec: torch.Tensor | None) -> None:
+        if vec is None:
+            self._batch.append(self._zero_filler)
+            self._null_mask.append(True)
+        else:
+            validate_exact_float16(vec)
+            self._batch.append(vec.half())
+            self._null_mask.append(False)
         if len(self._batch) >= ARROW_BATCH_SIZE:
             self._flush()
 
     def _flush(self) -> None:
         if self._batch:
-            self._chunks.append(pa.array(torch.cat(self._batch).numpy(), type=pa.float16()))
+            values = pa.array(torch.cat(self._batch).numpy(), type=pa.float16())
+            mask = pa.array(self._null_mask, type=pa.bool_())
+            self._chunks.append(pa.FixedSizeListArray.from_arrays(values, DIM, mask=mask))
             self._batch.clear()
+            self._null_mask.clear()
 
     def finish(self) -> pa.FixedSizeListArray:
         self._flush()
         if not self._chunks:
             return pa.FixedSizeListArray.from_arrays(pa.array([], type=pa.float16()), DIM)
-        return pa.FixedSizeListArray.from_arrays(pa.concat_arrays(self._chunks), DIM)
+        return pa.concat_arrays(self._chunks)
 
 
 def vectors_to_float16_column(vectors_iter) -> pa.FixedSizeListArray:

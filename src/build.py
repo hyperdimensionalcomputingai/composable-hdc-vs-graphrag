@@ -124,16 +124,18 @@ def main():
     motivations = [_motivation(s) for s in scholars]
 
     model = embedder()
-    # Embed t1 for all scholars; for t2, embed unique non-empty profiles once plus one
-    # shared empty-profile embedding for the 2,721 metadata-free non-laureates.
+    # Embed t1 for all scholars (non-laureates embed their bare name for entity resolution).
     t1_embs = list(model.embed(["search_document: " + text for text in t1_texts]))
 
+    # Store NULL in t2_text_emb for the 2,721 non-laureates who have no non-name attributes.
+    # Embedding an empty string for every non-laureate would stack 79% of rows on one identical
+    # vector, hijacking PC1 in DataProbe's 3D SVD view and squishing the 726 laureates into a
+    # thin cluster; both LanceDB search and DataProbe natively skip NULL vector rows.
     laureate_indices = [i for i, s in enumerate(scholars) if s["type"] == "laureate"]
-    empty_t2_emb = next(model.embed(["search_document: "]))
     laureate_t2_embs = list(
         model.embed(["search_document: " + t2_texts[i] for i in laureate_indices])
     )
-    t2_embs = [empty_t2_emb] * len(scholars)
+    t2_embs: list[object] = [None] * len(scholars)
     for idx, emb in zip(laureate_indices, laureate_t2_embs, strict=True):
         t2_embs[idx] = emb
 
@@ -175,7 +177,8 @@ def main():
     )
 
     db = lancedb.connect(STORE)
-    db.create_table("Scholar", nodes, mode="overwrite")
+    # on_bad_vectors="null" lets LanceDB preserve intentional Arrow NULLs on non-laureate rows.
+    db.create_table("Scholar", nodes, mode="overwrite", on_bad_vectors="null")
     db.create_table("MENTORED", edges.to_arrow().cast(MENTORED_SCHEMA), mode="overwrite")
 
     # Export directed CSR arrays directly from MENTORED to encode s0 and s1 in place.

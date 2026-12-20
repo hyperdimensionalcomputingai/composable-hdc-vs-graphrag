@@ -21,14 +21,9 @@ from hdc import (
     MAX_EXACT_FLOAT16_INT,
     MENTEE,
     MENTOR,
-    NON_LAUREATE_MARKER,
-    ROLE_BIRTH_COUNTRY,
-    ROLE_CATEGORY,
     as_int16,
-    bundle_all,
     encode_structure_row,
     identity_hv,
-    token_hv,
     validate_exact_float16,
     vectors_to_float16_column,
 )
@@ -54,22 +49,10 @@ def check_encoding_invariants(scholars) -> None:
     assert unit_dot(recovered_mentors, identity_hv(10)) > 0.8
     assert abs(unit_dot(recovered_mentors, identity_hv(20))) < 0.2
 
-    # 2. Isolated node has an exact zero structural vector.
-    isolated = encode_structure_row(mentors=[], mentees=[])
-    assert int(isolated.abs().max().item()) == 0
+    # 2. Isolated node returns None (stored as Arrow NULL so DataProbe skips it cleanly).
+    assert encode_structure_row(mentors=[], mentees=[]) is None
 
-    # 3. Non-laureate marker is unit-scale bipolar and near-orthogonal to laureate roles.
-    assert int(NON_LAUREATE_MARKER.abs().min().item()) == 1
-    assert int(NON_LAUREATE_MARKER.abs().max().item()) == 1
-    laureate_probe = bundle_all(
-        [
-            torchhd.bind(ROLE_CATEGORY, token_hv("category", "Physics")),
-            torchhd.bind(ROLE_BIRTH_COUNTRY, token_hv("country", "Denmark")),
-        ]
-    )
-    assert abs(unit_dot(NON_LAUREATE_MARKER, laureate_probe)) < 0.15
-
-    # 4. Guardrails: empty column stream, empty ID fetch, and float16 overflow rejection.
+    # 3. Guardrails: empty column stream, empty ID fetch, and float16 overflow rejection.
     assert len(vectors_to_float16_column([])) == 0
     assert fetch_int16_vectors(scholars, [], "s0_identity_hv") == {}
     try:
@@ -79,17 +62,43 @@ def check_encoding_invariants(scholars) -> None:
     else:
         raise AssertionError("validate_exact_float16 failed to reject out-of-range int16 value.")
 
-    # 5. Every stored hypervector column round-trips bit-exact between float16 and int16.
+    # 4. Verify NULL layout (non-laureates in t2/p1/p2; isolated nodes in s1) and exact int16.
     rows = (
         scholars.search()
-        .select(["id", "p1_cat_hv", "p2_hybrid_hv", "s0_identity_hv", "s1_structure_hv"])
+        .select(
+            [
+                "id",
+                "is_laureate",
+                "t2_text_emb",
+                "p1_cat_hv",
+                "p2_hybrid_hv",
+                "s0_identity_hv",
+                "s1_structure_hv",
+            ]
+        )
         .limit(4000)
         .to_list()
     )
     assert len(rows) == 3447
+    laureate_count = 0
+    null_s1_count = 0
     for row in rows:
-        for col in ("p1_cat_hv", "p2_hybrid_hv", "s0_identity_hv", "s1_structure_hv"):
-            _ = as_int16(row[col])
+        _ = as_int16(row["s0_identity_hv"])
+        if row["s1_structure_hv"] is None:
+            null_s1_count += 1
+        else:
+            _ = as_int16(row["s1_structure_hv"])
+        if row["is_laureate"]:
+            laureate_count += 1
+            assert row["t2_text_emb"] is not None
+            _ = as_int16(row["p1_cat_hv"])
+            _ = as_int16(row["p2_hybrid_hv"])
+        else:
+            assert row["t2_text_emb"] is None
+            assert row["p1_cat_hv"] is None
+            assert row["p2_hybrid_hv"] is None
+    assert laureate_count == 726
+    assert null_s1_count == 73
 
 
 def check_queries(scholars, engine, ids: dict[str, int]) -> None:
@@ -148,12 +157,12 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
             f"Additive breakdown mismatch for {row['name']}: {part_sum} vs {row['total']}"
         )
 
-    # Confirm non-laureates stay orthogonal to laureate p2 queries in LanceDB.
+    # Confirm LanceDB skips NULL p2_hybrid_hv rows for non-laureates cleanly.
     bohr_p2 = fetch_int16_vectors(scholars, [ids["bohr"]], "p2_hybrid_hv")[ids["bohr"]]
     non_laureate_hits = search_dot(
         scholars, bohr_p2, "p2_hybrid_hv", limit=5, where="is_laureate = false"
     )
-    assert all(abs(h["score"]) < 0.25 for h in non_laureate_hits)
+    assert non_laureate_hits == []
 
 
 def main():

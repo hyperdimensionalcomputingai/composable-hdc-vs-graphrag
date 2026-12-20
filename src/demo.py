@@ -63,15 +63,15 @@ def fetch_int16_vectors(scholars, ids: list[int], column: str) -> dict[int, obje
         .limit(len(unique_ids))
         .to_list()
     )
-    return {row["id"]: as_int16(row[column]) for row in rows}
+    return {row["id"]: as_int16(row[column]) for row in rows if row[column] is not None}
 
 
 def fetch_where_int16(scholars, where: str, column: str) -> dict[int, object]:
-    """Fetch all int16 hypervectors matching a scalar LanceDB predicate without truncation."""
+    """Fetch all non-null int16 hypervectors matching a scalar LanceDB predicate."""
     rows = (
         scholars.search().where(where).select(["id", column]).limit(scholars.count_rows()).to_list()
     )
-    return {row["id"]: as_int16(row[column]) for row in rows}
+    return {row["id"]: as_int16(row[column]) for row in rows if row[column] is not None}
 
 
 def _search_vectors(scholars, query_vec, column: str, metric: str, *, limit: int, where=None):
