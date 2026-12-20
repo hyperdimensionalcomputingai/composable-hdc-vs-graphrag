@@ -1,8 +1,8 @@
 # Multi-Lens Hypervector + GraphRAG
 
-Most GraphRAG pipelines rely on two tools: text embeddings to find starting nodes and graph traversal to follow edges. In this repo, we add two hyperdimensional computing (HDC) representations directly onto the same Lance node table: property hypervectors for composable attribute and text search, and structural hypervectors for encoding local graph topology. Comparing all four lenses on one dataset shows where each approach shines and how they reinforce one another.
+Many GraphRAG pipelines rely on two tools (sometimes even different databases) for similarity search via text embeddings to find starting nodes, and graph traversal to follow edges. In this repo, we look at how adding specific hyperdimensional computing (HDC) representations directly onto the same underlying node tables (stored in Lance format) can enhance retrieval and perform tasks that GraphRAG isn't great at. Comparing all these representations on one dataset shows where each approach shines and how they reinforce one another.
 
-This repository demonstrates all of these **lenses over one single copy of your data** stored in [Lance](https://lance.org/) format. The stack includes:
+This repository demonstrates all of these as **lenses over one single copy of your data** stored in [Lance](https://lance.org/) format. The stack includes:
 - [TorchHD](https://torchhd.readthedocs.io/) (`int16` MAP algebra),
 - [LanceDB](https://lancedb.com/) (exact dot-product and cosine search with no index required),
 - [lance-csr](https://lance-csr.hdclabs.ai/) (in-process openCypher traversal)
