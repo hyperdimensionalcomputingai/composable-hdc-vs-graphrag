@@ -41,12 +41,14 @@ Both property hypervectors and structural hypervectors use the exact same `int16
 For a laureate's hybrid property hypervector (`p2_hybrid_hv`), we bind discrete structured fields to their role hypervectors and bundle them with the scholar's 768-dimensional Nomic `motivation` embedding projected into $\lbrace -1, +1 \rbrace^{4096}$ through a fixed, seeded Rademacher matrix $R \in \lbrace -1, +1 \rbrace^{768 \times 4096}$:
 
 ```math
+\begin{aligned}
 P_{\mathrm{Bohr}} =
-\bigl(r_{\mathrm{category}} \otimes h_{\mathrm{Physics}}\bigr)
-\oplus \bigl(r_{\mathrm{birth\text{-}country}} \otimes h_{\mathrm{Denmark}}\bigr)
-\oplus \bigl(r_{\mathrm{birth\text{-}city}} \otimes h_{\mathrm{Copenhagen}}\bigr)
-\oplus \bigl(r_{\mathrm{affiliation}} \otimes h_{\mathrm{Copenhagen\ University}}\bigr)
-\oplus \bigl(r_{\mathrm{motivation}} \otimes \mathrm{sign}(e_{\mathrm{motivation}} R)\bigr)
+  &\bigl(r_{\mathrm{category}} \otimes h_{\mathrm{Physics}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{birth\text{-}country}} \otimes h_{\mathrm{Denmark}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{birth\text{-}city}} \otimes h_{\mathrm{Copenhagen}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{affiliation}} \otimes h_{\mathrm{Copenhagen\ University}}\bigr) \\[4pt]
+  &\oplus \bigl(r_{\mathrm{motivation}} \otimes \mathrm{sign}(e_{\mathrm{motivation}} R)\bigr)
+\end{aligned}
 ```
 
 For a scholar's structural hypervector (`s1_structure_hv`), we pair each scholar's orthogonal identity hypervector (`s0_identity_hv`) with two directional roles ($r_{\mathrm{mentor}}$ for incoming edges, $r_{\mathrm{mentee}}$ for outgoing edges):
