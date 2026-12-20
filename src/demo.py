@@ -1,27 +1,60 @@
-"""Ask five questions about (mentor:Scholar)-[:MENTORED]->(mentee:Scholar)."""
+"""Side-by-side comparison of 5 vector lenses and 5 retrieval patterns over one Lance store.
+
+All vector and hypervector similarity searches execute directly in LanceDB without
+materializing an N x D matrix in TorchHD. Only anchor rows are fetched into Python.
+"""
 
 import lancedb
-import torch
 import torchhd
 
-from graph import resolve_names, traverse
-from hdc import DIM, MENTEE, MENTOR, as_int16, dot_score
-from util import STORE
+from graph import (
+    Q1_RUTHERFORD_LAUREATES,
+    mentors_and_mentees,
+    resolve_names,
+    run_naive_graphrag,
+    shared_neighbourhood,
+    subgraph_mentorships,
+)
+from hdc import (
+    MENTEE,
+    MENTOR,
+    ROLE_BIRTH_COUNTRY,
+    ROLE_CATEGORY,
+    ROLE_MOTIVATION,
+    as_int16,
+    bundle_all,
+    dot_score,
+    project_text_embedding,
+    token_hv,
+)
+from util import STORE, embedder, graph_engine
 
-NAMES = {
+# Anchor scholars resolved via t1_text_emb (simulating Naive GraphRAG entity resolution).
+ANCHOR_NAMES = {
     "thomson": "J.J. Thomson",
     "rutherford": "Ernest Rutherford",
-    "heisenberg": "Werner Heisenberg",
-    "second_mentee": "James Chadwick",
     "bohr": "Niels Bohr",
+    "aage_bohr": "Aage N. Bohr",
+    "born": "Max Born",
+    "heisenberg": "Werner Heisenberg",
+    "pauli": "Wolfgang Pauli",
+    "second_mentee": "James Chadwick",
+    "weisskopf": "Viktor Weisskopf",
 }
 
+# Candidate pool cap for LanceDB dot-product searches (above max scholar degree of 33).
 SHORTLIST_LIMIT = 64
+# Threshold halfway between a true matching term (~1.0) and orthogonal noise (~0.0).
+MATCH_THRESHOLD = 0.5
+# Number of top hits inspected in associative-first Q3 and neighbour comparisons.
+TOP_K = 5
 
 
-def fetch_vectors(scholars, ids, column):
-    """Fetch only the needed Scholar rows from LanceDB instead of loading the whole table."""
+def fetch_int16_vectors(scholars, ids: list[int], column: str) -> dict[int, object]:
+    """Fetch only the requested Scholar rows and decode their float16 lists back to int16."""
     unique_ids = sorted(set(ids))
+    if not unique_ids:
+        return {}
     id_list = ", ".join(str(i) for i in unique_ids)
     rows = (
         scholars.search()
@@ -33,179 +66,340 @@ def fetch_vectors(scholars, ids, column):
     return {row["id"]: as_int16(row[column]) for row in rows}
 
 
-def search_dot(scholars, query, column, *, limit=SHORTLIST_LIMIT, where=None):
-    """Run an unnormalized dot-product search directly on LanceDB."""
-    search = (
-        scholars.search(query.half().tolist(), vector_column_name=column)
-        .distance_type("dot")
-        .select(["id", "name", "_distance"])
+def fetch_where_int16(scholars, where: str, column: str) -> dict[int, object]:
+    """Fetch all int16 hypervectors matching a scalar LanceDB predicate without truncation."""
+    rows = (
+        scholars.search().where(where).select(["id", column]).limit(scholars.count_rows()).to_list()
+    )
+    return {row["id"]: as_int16(row[column]) for row in rows}
+
+
+def _search_vectors(scholars, query_vec, column: str, metric: str, *, limit: int, where=None):
+    """Run an exact LanceDB vector search directly on the Scholar table."""
+    query = (
+        scholars.search(query_vec, vector_column_name=column)
+        .distance_type(metric)
+        .select(["id", "name", "is_laureate", "birth_country", "prize_category", "_distance"])
     )
     if where is not None:
-        search = search.where(where)
-    hits = search.limit(limit).to_list()
+        query = query.where(where)
+    return query.limit(limit).to_list()
+
+
+def search_dot(scholars, query_int16, column: str, *, limit=SHORTLIST_LIMIT, where=None):
+    """Run an exact unnormalized dot-product search directly inside LanceDB."""
+    hits = _search_vectors(
+        scholars, query_int16.half().tolist(), column, "dot", limit=limit, where=where
+    )
     for hit in hits:
         hit["score"] = dot_score(hit["_distance"])
     return hits
 
 
-def matching_hits(scholars, query, threshold, *, where=None):
-    """Return Scholar rows whose dot score clears the given threshold."""
-    hits = search_dot(scholars, query, "identity_hv", where=where)
+def search_cosine(scholars, query_vec, column: str, *, limit=TOP_K, where=None):
+    """Run an exact cosine similarity search directly inside LanceDB (matches DataProbe)."""
+    hits = _search_vectors(scholars, query_vec, column, "cosine", limit=limit, where=where)
+    for hit in hits:
+        hit["cosine"] = 1.0 - hit["_distance"]
+    return hits
+
+
+def matching_identities(scholars, query_int16, *, threshold=MATCH_THRESHOLD, where=None):
+    """Unbind target: return Scholar rows whose s0_identity_hv dot score clears threshold."""
+    hits = search_dot(scholars, query_int16, "s0_identity_hv", where=where)
     return [hit for hit in hits if hit["score"] > threshold]
 
 
-def structural_similarity(scholars, scholar_id, *, limit=5):
-    """Compare a Scholar's nearest structural neighbours against their nearest text neighbours."""
-    row = (
-        scholars.search()
-        .where(f"id = {scholar_id}")
-        .select(["id", "name", "embedding", "structure_hv"])
-        .limit(1)
-        .to_list()[0]
-    )
-    struct_hits = search_dot(
-        scholars,
-        as_int16(row["structure_hv"]),
-        "structure_hv",
-        limit=limit,
-        where=f"id != {scholar_id}",
-    )
-    text_hits = (
-        scholars.search(row["embedding"], vector_column_name="embedding")
-        .distance_type("cosine")
-        .where(f"id != {scholar_id}")
-        .select(["id", "name", "_distance"])
-        .limit(limit)
-        .to_list()
-    )
+def compare_five_lenses(scholars, scholar_id: int, *, limit=TOP_K) -> dict:
+    """Compare nearest neighbours of one scholar across t1, t2, p1, p2, and s1."""
+    cols = [
+        "id",
+        "name",
+        "t1_text_emb",
+        "t2_text_emb",
+        "p1_cat_hv",
+        "p2_hybrid_hv",
+        "s1_structure_hv",
+    ]
+    row = scholars.search().where(f"id = {scholar_id}").select(cols).limit(1).to_list()[0]
+    exclude_self = f"id != {scholar_id}"
+
+    # Cosine views mirror DataProbe's "Nearest by cosine" panel; s1 also reports exact dot/D.
     return {
         "anchor": row["name"],
-        "structural": [{"name": h["name"], "score": h["score"]} for h in struct_hits],
-        "text": [{"name": h["name"], "cosine": 1.0 - h["_distance"]} for h in text_hits],
+        "t1_text_emb": search_cosine(
+            scholars, row["t1_text_emb"], "t1_text_emb", limit=limit, where=exclude_self
+        ),
+        "t2_text_emb": search_cosine(
+            scholars, row["t2_text_emb"], "t2_text_emb", limit=limit, where=exclude_self
+        ),
+        "p1_cat_hv": search_cosine(
+            scholars, row["p1_cat_hv"], "p1_cat_hv", limit=limit, where=exclude_self
+        ),
+        "p2_hybrid_hv": search_cosine(
+            scholars, row["p2_hybrid_hv"], "p2_hybrid_hv", limit=limit, where=exclude_self
+        ),
+        "s1_structure_dot": search_dot(
+            scholars,
+            as_int16(row["s1_structure_hv"]),
+            "s1_structure_hv",
+            limit=limit,
+            where=exclude_self,
+        ),
+        "s1_structure_cos": search_cosine(
+            scholars, row["s1_structure_hv"], "s1_structure_hv", limit=limit, where=exclude_self
+        ),
     }
 
 
-def structural(scholars, ids):
-    """Use only the Scholar table in LanceDB. No edges or Cypher results enter these queries."""
-    thomson = ids["thomson"]
-    rutherford = ids["rutherford"]
-    heisenberg = ids["heisenberg"]
-    chadwick = ids["second_mentee"]
+def run_q1_unbinding(scholars, rutherford_id: int) -> list[str]:
+    """Q1: Recover Rutherford's laureate mentees via 1-hop unbinding on s1_structure_hv."""
+    rutherford_s1 = fetch_int16_vectors(scholars, [rutherford_id], "s1_structure_hv")[rutherford_id]
+    # Bipolar roles are self-inverse (MENTEE ⊗ MENTEE = 1), so binding again unbinds mentees.
+    query = torchhd.bind(MENTEE, rutherford_s1)
+    hits = matching_identities(scholars, query, where="is_laureate = true")
+    return sorted(hit["name"] for hit in hits)
 
-    anchor_ids = [thomson, rutherford, heisenberg, chadwick]
-    structures = fetch_vectors(scholars, anchor_ids, "structure_hv")
-    identities = fetch_vectors(scholars, anchor_ids, "identity_hv")
 
-    # Q1. Which of Rutherford's mentees are laureates?
-    # Binding again with the same role cancels it because each coordinate is ±1.
-    mentees = torchhd.bind(MENTEE, structures[rutherford])
-    q1 = sorted(
-        hit["name"]
-        for hit in matching_hits(scholars, mentees, threshold=0.5, where="is_laureate = true")
+def run_q2_multihop(scholars) -> list[str]:
+    """Q2: 2-hop composition: Denmark-born -> mentee -> Physics laureate."""
+    # Hop 1: bundle Denmark-born scholars' s1_structure_hv rows (7 scholars) and unbind mentees.
+    denmark_s1 = fetch_where_int16(scholars, "birth_country = 'Denmark'", "s1_structure_hv")
+    hop1_query = torchhd.bind(MENTEE, bundle_all(denmark_s1.values()))
+    hop1_hits = matching_identities(scholars, hop1_query)
+
+    # Hop 2: unbind each Hop-1 mentee individually to keep crosstalk well below bundling capacity.
+    hop1_s1 = fetch_int16_vectors(scholars, [h["id"] for h in hop1_hits], "s1_structure_hv")
+    laureates: set[str] = set()
+    for structure in hop1_s1.values():
+        hop2_query = torchhd.bind(MENTEE, structure)
+        for hit in matching_identities(
+            scholars, hop2_query, where="prize_category LIKE '%Physics%'"
+        ):
+            laureates.add(hit["name"])
+    return sorted(laureates)
+
+
+def run_q3_associative_first(scholars, engine, *, limit=TOP_K) -> dict:
+    """Q3 (Associative-first -> Graph-later): Danish Physics atomic/nuclear scholars + edges.
+
+    Compares Naive GraphRAG (t1_text_emb and t2_text_emb cosine search) against HypervectorRAG
+    (composing a partial p2_hybrid_hv query with no SQL WHERE clause), then passes each top-k
+    cohort into lance-csr to reveal directed MENTORED links among the retrieved scholars.
+    """
+    model = embedder()
+    topic_text = "structure of atoms, atomic nuclei, and nuclear radiation"
+    full_nl_query = f"Physics Nobel laureate born in Denmark researching {topic_text}"
+
+    nl_emb = next(model.embed(["search_query: " + full_nl_query]))
+    topic_emb = next(model.embed(["search_query: " + topic_text]))
+
+    # Compose an algebraic partial query in p2_hybrid_hv space (no scalar SQL filter used).
+    p2_query = bundle_all(
+        [
+            torchhd.bind(ROLE_CATEGORY, token_hv("category", "Physics")),
+            torchhd.bind(ROLE_BIRTH_COUNTRY, token_hv("country", "Denmark")),
+            torchhd.bind(ROLE_MOTIVATION, project_text_embedding(topic_emb)),
+        ]
     )
 
-    # Q2. Who is both Thomson's mentee and Heisenberg's mentor?
-    thomson_mentees = torchhd.bind(MENTEE, structures[thomson])
-    heisenberg_mentors = torchhd.bind(MENTOR, structures[heisenberg])
-    query = torchhd.bundle(thomson_mentees, heisenberg_mentors)
-    # Two matching clues contribute about 2, one contributes about 1.
-    q2_hits = matching_hits(scholars, query, threshold=1.5)
-    q2 = sorted(hit["name"] for hit in q2_hits)
+    t1_hits = search_cosine(scholars, nl_emb, "t1_text_emb", limit=limit)
+    t2_hits = search_cosine(scholars, nl_emb, "t2_text_emb", limit=limit)
+    p2_hits = search_dot(scholars, p2_query, "p2_hybrid_hv", limit=limit)
 
-    # Q3. Did another mentee of Thomson mentor one of those intermediaries?
-    q3 = []
-    intermediary_structures = fetch_vectors(
-        scholars, [hit["id"] for hit in q2_hits], "structure_hv"
-    )
-    for hit in sorted(q2_hits, key=lambda h: h["name"]):
-        mentors = torchhd.bind(MENTOR, intermediary_structures[hit["id"]])
-        query = torchhd.bundle(thomson_mentees, mentors)
-        for mentor in matching_hits(scholars, query, threshold=1.5):
-            q3.append({"mentor": mentor["name"], "intermediary": hit["name"]})
-
-    # Q4. Identify a Scholar from four clues where one relationship is wrongly attributed.
-    # Build a synthetic neighbourhood vector and search against stored structure_hv rows.
-    clues = [
-        ("mentor Thomson", torchhd.bind(MENTOR, identities[thomson])),
-        ("mentor Rutherford", torchhd.bind(MENTOR, identities[rutherford])),
-        ("mentee Heisenberg", torchhd.bind(MENTEE, identities[heisenberg])),
-        ("mentee Chadwick", torchhd.bind(MENTEE, identities[chadwick])),
-    ]
-    q4 = rank_motif(scholars, clues)
-    return {"Q1": q1, "Q2": q2, "Q3": q3, "Q4": q4}
+    return {
+        "t1_hits": t1_hits,
+        "t1_edges": subgraph_mentorships(engine, [h["id"] for h in t1_hits]),
+        "t2_hits": t2_hits,
+        "t2_edges": subgraph_mentorships(engine, [h["id"] for h in t2_hits]),
+        "p2_hits": p2_hits,
+        "p2_edges": subgraph_mentorships(engine, [h["id"] for h in p2_hits]),
+    }
 
 
-def rank_motif(scholars, clues, *, limit=5):
-    """Bundle all clues into one query, then inspect each clue's additive contribution."""
-    query = torch.zeros(DIM, dtype=torch.int16)
-    for _, evidence in clues:
-        query = torchhd.bundle(query, evidence)
-
-    top_hits = search_dot(scholars, query, "structure_hv", limit=limit)
-    top_ids = [hit["id"] for hit in top_hits]
-    id_list = ", ".join(str(i) for i in top_ids)
-
-    # Because the dot product distributes over the sum, each clue's score adds up to the total.
-    clue_scores = {}
-    for label, evidence in clues:
-        rows = search_dot(
-            scholars, evidence, "structure_hv", limit=limit, where=f"id IN ({id_list})"
+def run_q4_graph_first_and_structural(scholars, engine, ids: dict[str, int]) -> dict:
+    """Q4: Graph-first -> associative-later (p2) AND structural discovery -> graph verify (s1)."""
+    # Q4a (Graph-first -> Associative-later): fetch Rutherford's 12 laureate mentees via Cypher,
+    # then rank those exact 12 scholars in p2_hybrid_hv space by atomic/radiation motivation.
+    mentee_ids = engine.execute(Q1_RUTHERFORD_LAUREATES, {"rutherford": ids["rutherford"]})[
+        "id"
+    ].to_pylist()
+    if mentee_ids:
+        id_filter = "id IN (" + ", ".join(str(i) for i in mentee_ids) + ")"
+        model = embedder()
+        topic_emb = next(
+            model.embed(
+                ["search_query: investigation of atomic structure and radiation from atoms"]
+            )
         )
+        mot_query = torchhd.bind(ROLE_MOTIVATION, project_text_embedding(topic_emb))
+        p2_ranked = search_dot(scholars, mot_query, "p2_hybrid_hv", limit=TOP_K, where=id_filter)
+    else:
+        p2_ranked = []
+
+    # Q4b (Structural similarity -> Graph verification): find Bohr's and Heisenberg's closest
+    # structural peers via s1_structure_hv, then verify their shared neighbourhoods in Cypher.
+    bohr_s1 = fetch_int16_vectors(scholars, [ids["bohr"]], "s1_structure_hv")[ids["bohr"]]
+    bohr_peers = search_dot(
+        scholars, bohr_s1, "s1_structure_hv", limit=TOP_K, where=f"id != {ids['bohr']}"
+    )
+    bohr_born_graph = shared_neighbourhood(engine, ids["bohr"], ids["born"])
+
+    heis_s1 = fetch_int16_vectors(scholars, [ids["heisenberg"]], "s1_structure_hv")[
+        ids["heisenberg"]
+    ]
+    heis_peers = search_dot(
+        scholars, heis_s1, "s1_structure_hv", limit=TOP_K, where=f"id != {ids['heisenberg']}"
+    )
+    heis_pauli_graph = shared_neighbourhood(engine, ids["heisenberg"], ids["pauli"])
+
+    return {
+        "rutherford_mentees_p2_ranked": p2_ranked,
+        "bohr_structural_peers": bohr_peers,
+        "bohr_born_verified": bohr_born_graph,
+        "heisenberg_structural_peers": heis_peers,
+        "heisenberg_pauli_verified": heis_pauli_graph,
+    }
+
+
+def run_q5_conflicting_clues(scholars, ids: dict[str, int], *, limit=TOP_K) -> list[dict]:
+    """Q5: Bundle 3 true + 1 misattributed mentorship clue and inspect additive contributions."""
+    clue_ids = [ids["thomson"], ids["rutherford"], ids["heisenberg"], ids["second_mentee"]]
+    identities = fetch_int16_vectors(scholars, clue_ids, "s0_identity_hv")
+
+    clues = [
+        ("mentor Thomson", torchhd.bind(MENTOR, identities[ids["thomson"]])),
+        ("mentor Rutherford", torchhd.bind(MENTOR, identities[ids["rutherford"]])),
+        ("mentee Heisenberg", torchhd.bind(MENTEE, identities[ids["heisenberg"]])),
+        ("mentee Chadwick", torchhd.bind(MENTEE, identities[ids["second_mentee"]])),
+    ]
+    query = bundle_all(vec for _, vec in clues)
+    top_hits = search_dot(scholars, query, "s1_structure_hv", limit=limit)
+    top_ids = [h["id"] for h in top_hits]
+    id_filter = "id IN (" + ", ".join(str(i) for i in top_ids) + ")"
+
+    # Because dot product distributes over bundling, per-clue scores sum to the total score.
+    clue_scores: dict[str, dict[int, float]] = {}
+    for label, vec in clues:
+        rows = search_dot(scholars, vec, "s1_structure_hv", limit=limit, where=id_filter)
         clue_scores[label] = {row["id"]: row["score"] for row in rows}
 
-    results = []
-    for hit in top_hits:
-        contributions = {label: clue_scores[label][hit["id"]] for label, _ in clues}
-        results.append(
-            {
-                "name": hit["name"],
-                "contributions": contributions,
-                "total": hit["score"],
-            }
+    return [
+        {
+            "name": hit["name"],
+            "contributions": {label: clue_scores[label][hit["id"]] for label, _ in clues},
+            "total": hit["score"],
+        }
+        for hit in top_hits
+    ]
+
+
+def _fmt_hits(hits: list[dict], key: str) -> str:
+    return ", ".join(f"{h['name']} ({h[key]:.3f}{'' if h['is_laureate'] else '*'})" for h in hits)
+
+
+def print_report(scholars, engine, ids: dict[str, int]) -> None:
+    """Print Part 1 (five-lens visual comparison) and Part 2 (five-query GraphRAG comparison)."""
+    print("=" * 84)
+    print("PART 1: FIVE VECTOR LENSES OVER ONE LANCE TABLE (* = non-laureate scholar)")
+    print("=" * 84)
+    for key in ("bohr", "aage_bohr", "born", "heisenberg"):
+        comp = compare_five_lenses(scholars, ids[key])
+        print(f"\nAnchor: {comp['anchor']}")
+        print(f"  t1_text_emb (cos, w/ name)  : {_fmt_hits(comp['t1_text_emb'], 'cosine')}")
+        print(f"  t2_text_emb (cos, no name)  : {_fmt_hits(comp['t2_text_emb'], 'cosine')}")
+        print(f"  p1_cat_hv   (cos, cat only) : {_fmt_hits(comp['p1_cat_hv'], 'cosine')}")
+        print(f"  p2_hybrid_hv (cos, cat+mot) : {_fmt_hits(comp['p2_hybrid_hv'], 'cosine')}")
+        print(f"  s1_structure_hv (cos, 3D)   : {_fmt_hits(comp['s1_structure_cos'], 'cosine')}")
+        print(f"  s1_structure_hv (dot/D)     : {_fmt_hits(comp['s1_structure_dot'], 'score')}")
+
+    weisskopf_links = mentors_and_mentees(engine, ids["weisskopf"])
+    print("\nDataProbe discovery trail verification (Viktor Weisskopf, non-laureate):")
+    print(f"  Mentors ({len(weisskopf_links['mentors'])}): {', '.join(weisskopf_links['mentors'])}")
+    print(f"  Mentees ({len(weisskopf_links['mentees'])}): {', '.join(weisskopf_links['mentees'])}")
+
+    print("\n" + "=" * 84)
+    print("PART 2: FIVE RETRIEVAL PATTERNS — NAIVE GRAPHRAG vs PROPERTY-HV vs STRUCTURAL HDC")
+    print("=" * 84)
+
+    naive = run_naive_graphrag(engine, ids)
+    q1_hdc = run_q1_unbinding(scholars, ids["rutherford"])
+    q2_hdc = run_q2_multihop(scholars)
+    q3 = run_q3_associative_first(scholars, engine)
+    q4 = run_q4_graph_first_and_structural(scholars, engine, ids)
+    q5_hdc = run_q5_conflicting_clues(scholars, ids)
+
+    print("\n--- Q1. 1-hop + filter: Ernest Rutherford's Nobel laureate mentees ---")
+    print(f"  Naive GraphRAG ({len(naive['Q1'])}): {', '.join(naive['Q1'])}")
+    print(f"  Structural HDC ({len(q1_hdc)}): {', '.join(q1_hdc)}")
+
+    print(
+        "\n--- Q2. 2-hop composition: Physics laureates mentored by a mentee of someone born in Denmark ---"
+    )
+    print(f"  Naive GraphRAG ({len(naive['Q2'])}): {', '.join(naive['Q2'])}")
+    print(f"  Structural HDC ({len(q2_hdc)}): {', '.join(q2_hdc)}")
+
+    print("\n--- Q3. Associative-first -> Graph-later: Danish Physics atomic/nuclear scholars ---")
+    for label, hit_key, edge_key, score_key in [
+        ("Naive GraphRAG (t1_text_emb -> Cypher)", "t1_hits", "t1_edges", "cosine"),
+        ("Naive GraphRAG (t2_text_emb -> Cypher)", "t2_hits", "t2_edges", "cosine"),
+        ("HypervectorRAG (p2_hybrid_hv -> Cypher)", "p2_hits", "p2_edges", "score"),
+    ]:
+        hits = q3[hit_key]
+        countries = ", ".join(
+            f"{h['name']} [{h['birth_country'] or 'n/a'} | {h[score_key]:.2f}]" for h in hits
         )
-    return results
+        edges = ", ".join(f"{a} -> {b}" for a, b in q3[edge_key]) or "none"
+        print(f"  {label}:")
+        print(f"    Top-{TOP_K}: {countries}")
+        print(f"    MENTORED edges among top-{TOP_K}: {edges}")
 
+    print("\n--- Q4. Graph-first -> Associative-later (p2) & Structural Discovery (s1) ---")
+    print(
+        "  Q4a (Cypher Rutherford mentees -> p2_hybrid_hv motivation rank): "
+        + _fmt_hits(q4["rutherford_mentees_p2_ranked"], "score")
+    )
+    print(
+        "  Q4b Bohr structural peers (s1_structure_hv dot/D): "
+        + _fmt_hits(q4["bohr_structural_peers"], "score")
+    )
+    bb = q4["bohr_born_verified"]
+    print(
+        f"      Cypher verify Bohr <-> Born: direct_links={bb['direct_links']}, "
+        f"shared_mentors={bb['shared_mentors']}, shared_mentees({len(bb['shared_mentees'])})={bb['shared_mentees']}"
+    )
+    print(
+        "  Q4b Heisenberg structural peers (s1_structure_hv dot/D): "
+        + _fmt_hits(q4["heisenberg_structural_peers"], "score")
+    )
+    hp = q4["heisenberg_pauli_verified"]
+    print(
+        f"      Cypher verify Heisenberg <-> Pauli: direct_links={hp['direct_links']}, "
+        f"shared_mentors={hp['shared_mentors']}, shared_mentees={hp['shared_mentees']}"
+    )
 
-def print_walkthrough(graph_results, hdc_results, similarity):
-    print("=== Q1. Which of Ernest Rutherford's mentees were laureates? ===")
-    print(f"Naive GraphRAG ({len(graph_results['Q1'])}): {', '.join(graph_results['Q1'])}")
-    print(f"Structural HDC ({len(hdc_results['Q1'])}): {', '.join(hdc_results['Q1'])}")
-
-    print("\n=== Q2. Which mentees of J.J. Thomson were mentors of Werner Heisenberg? ===")
-    print(f"Naive GraphRAG: {', '.join(graph_results['Q2'])}")
-    print(f"Structural HDC: {', '.join(hdc_results['Q2'])}")
-
-    print("\n=== Q3. Did another mentee of Thomson mentor either of those two Scholars? ===")
-    print(f"Naive GraphRAG: {graph_results['Q3']}")
-    print(f"Structural HDC: {hdc_results['Q3']}")
-
-    print("\n=== Q4. Conflicting evidence (mentors: Thomson, Rutherford; mentees: Heisenberg, Chadwick) ===")
-    print(f"Naive GraphRAG (strict 4-edge match): {graph_results['Q4'] or 'No match'}")
-    print("Structural HDC (additive clue contributions against structure_hv):")
-    labels = list(hdc_results["Q4"][0]["contributions"])
-    header = f"{'Rank':<5} {'Scholar':<22} " + " ".join(f"{label:>18}" for label in labels) + f" {'Total':>8}"
+    print(
+        "\n--- Q5. Conflicting clues (mentors: Thomson, Rutherford; mentees: Heisenberg, Chadwick) ---"
+    )
+    print(f"  Naive GraphRAG (strict 4-edge MATCH): {naive['Q5'] or 'No match (0 rows)'}")
+    labels = list(q5_hdc[0]["contributions"])
+    header = (
+        f"  {'Rank':<5} {'Scholar':<22} "
+        + " ".join(f"{label:>18}" for label in labels)
+        + f" {'Total':>8}"
+    )
     print(header)
-    print("-" * len(header))
-    for rank, row in enumerate(hdc_results["Q4"], start=1):
+    print("  " + "-" * (len(header) - 2))
+    for rank, row in enumerate(q5_hdc, start=1):
         parts = " ".join(f"{row['contributions'][label]:>+18.2f}" for label in labels)
-        print(f"{rank:<5} {row['name']:<22} {parts} {row['total']:>8.2f}")
-
-    print(f"\n=== Q5. Structural similarity vs. text similarity ({similarity['anchor']}) ===")
-    print(f"{'Rank':<5} {'Structural (structure_hv dot/D)':<36} {'Text profile (embedding cosine)'}")
-    for rank, (s, t) in enumerate(zip(similarity["structural"], similarity["text"]), start=1):
-        left = f"{s['name']} ({s['score']:.2f})"
-        right = f"{t['name']} ({t['cosine']:.3f})"
-        print(f"{rank:<5} {left:<36} {right}")
+        print(f"  {rank:<5} {row['name']:<22} {parts} {row['total']:>8.2f}")
 
 
 def main():
     scholars = lancedb.connect(STORE).open_table("Scholar")
-    ids = resolve_names(scholars, NAMES)
-    graph_ids = {k: ids[k] for k in ("thomson", "rutherford", "heisenberg", "second_mentee")}
-    graph_results = traverse(graph_ids)
-    hdc_results = structural(scholars, ids)
-    similarity = structural_similarity(scholars, ids["bohr"])
-    print_walkthrough(graph_results, hdc_results, similarity)
+    engine = graph_engine(use_csr=True)
+    ids = resolve_names(scholars, ANCHOR_NAMES)
+    print_report(scholars, engine, ids)
 
 
 if __name__ == "__main__":

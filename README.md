@@ -1,80 +1,68 @@
-# Composable Structural Hypervectors vs. Naive GraphRAG
+# Multi-Lens Hypervectors and GraphRAG over One Lance Store
 
-When you're building retrieval over connected data, plain text embeddings only get you so far. A vector search over document summaries can tell you which people or concepts sound similar, yet it can't tell you who mentored whom, or which two people sit two hops apart in a lineage.
+When you work with connected data, no single representation answers every question well. A dense text embedding captures broad topical similarity across biographies, a structured property hypervector lets you compose exact attribute constraints with semantic text without SQL glue, a structural hypervector encodes who connects to whom in the network, and a property graph gives you exact, verifiable path traversals.
 
-That gap is why teams reach for **GraphRAG**. In the standard pattern we see in the wild (which we'll call **Naive GraphRAG**), a pipeline uses text embeddings to find starting nodes, then hands those node IDs to a graph engine to run an explicit traversal in Cypher. That works well whenever you know the exact path you want to follow.
+This companion repository demonstrates all of these **lenses over one single copy of your data** in [Lance](https://lance.org/), combining [TorchHD](https://torchhd.readthedocs.io/) (`int16` MAP algebra), [LanceDB](https://lancedb.com/) (exact dot-product and cosine search with no index required), [lance-csr](https://lance-csr.hdclabs.ai/) (in-process openCypher traversal), and [DataProbe](https://dataprobe.hdclabs.ai/) (interactive 3D hyperspace + graph exploration).
 
-Still, real retrieval problems are often messier than an exact path. What if you want to find two entities that play a similar structural role in a network, even though there's no direct link between them? Or what if one of the relationships in your query is wrong, and you don't know which one?
-
-This repository is a minimal, self-contained companion for exploring a complementary approach: **structural hypervectors** from hyperdimensional computing (HDC). Every query runs over a [curated mentorship network of Nobel laureates](data/) (3,447 scholars and 5,566 directed mentorships), centred on this cluster of early quantum and nuclear physicists:
+Everything runs over a [curated mentorship network of Nobel laureates](data/) containing **3,447 scholars** (**726 Nobel laureates** with rich structured metadata + prize motivations, and **2,721 non-laureates** whose source records contain only their name) and **5,566 directed `MENTORED` relationships**, centred on this early quantum and nuclear physics cluster:
 
 <p align="center">
   <img src="assets/mentorship-subgraph.jpg" alt="Ground-truth mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 directed MENTORED arrows" width="560" />
 </p>
 
-Two details stand out in this ground-truth graph:
+## Six vector columns over one `Scholar` table
 
-- **Niels Bohr** and **Max Born** have no direct edge between them, yet they occupy the same structural neighbourhood (sharing J.J. Thomson as a mentor, and Werner Heisenberg, Wolfgang Pauli, and four other mentees).
-- **James Chadwick** was mentored by Rutherford and Geiger, not Bohr. If a user or agent queries this clean graph with four remembered or extracted clues and gets one wrong (for example, listing Chadwick as Bohr's mentee), a strict GraphRAG traversal returns nothing, whereas structural hypervectors still recover Bohr from the remaining three clues.
+All six columns live on the exact same `Scholar.lance` table alongside scalar attributes and the `MENTORED.lance` edge table. Their prefixes (`t1_`, `t2_`, `p1_`, `p2_`, `s0_`, `s1_`) keep them cleanly grouped in DataProbe's Embeddings dropdown:
 
-## The high-level vision: two lenses over one copy of your data
+| Column | Type | What it encodes | Key insight on Niels Bohr |
+|---|---|---|---|
+| `t1_text_emb` | `float32[768]` | Nomic embedding of concatenated profile text **with** scholar name (non-laureates embed bare name) | **Aage N. Bohr** #1 (`0.904`) — boosted by shared surname (similarly, Max Born gets Max Planck & Max von Laue #1–#2) |
+| `t2_text_emb` | `float32[768]` | Nomic embedding of concatenated profile text **without** scholar name (non-laureates share one empty-profile embedding) | **Max Planck** #1 (`0.906`), **Lawrence Bragg** #2 (`0.904`) — pure topic and era similarity |
+| `p1_cat_hv` | `float16[4096]` | `int16` MAP bundle of discrete key-value roles (`category`, `birth_country`, `birth_city`, `affiliation`, `affiliation_country`); no name | **Aage N. Bohr** #1 (`0.799`) from shared Danish Physics attributes; other Danish laureates tie around `0.60` |
+| `p2_hybrid_hv` | `float16[4096]` | `p1_cat_hv` $\oplus$ $(r_{\mathrm{motivation}} \otimes \mathrm{Rademacher}(\mathrm{motivation}))$ | **Aage N. Bohr** #1 (`0.764`), while Rademacher-projected motivation text breaks ties and surfaces domain peers like Ben R. Mottelson |
+| `s0_identity_hv` | `float16[4096]` | Random bipolar `int16` signature $h_u \in \{-1, +1\}^{4096}$ per scholar | Uniform near-orthogonal noise cloud — the lookup key paired with `s1_structure_hv` |
+| `s1_structure_hv` | `float16[4096]` | Bundled directed mentorship neighbourhood: incoming `MENTOR` and outgoing `MENTEE` terms | **Max Born** #1 (`7.15` dot/D, `0.303` cos) — 1 shared mentor, 6 shared mentees, zero direct edge; brings non-laureates like **Arnold Sommerfeld** into focus |
 
-Graphs and hypervectors are at their best when they work together as complementary views (what we tend to think of as "lenses" at HDC Labs) over the same underlying tables:
+### How the hypervector encodings work
 
-- **Graph traversal (`lance-csr` + Cypher)** is discrete and exact. When you know the pattern you're checking, it gives you ground-truth paths and lets you verify why an answer holds.
-- **Structural hypervectors (TorchHD + LanceDB)** turn each node's local neighbourhood into a single geometric point you can do algebra on. From one stored vector per node, you can unbind exact neighbours, search for structurally similar nodes without writing a graph pattern, and accumulate partial or conflicting clues into a single query.
+Both property hypervectors and structural hypervectors use the exact same `int16` MAP algebra: element-wise multiplication for binding ($\otimes$) and unnormalized integer addition for bundling ($\oplus$).
 
-Both lenses read from a single LanceDB store containing one node table (`Scholar`, 3,447 rows) and one directed relationship table (`MENTORED`, 5,566 rows):
-
-```cypher
-(mentor:Scholar)-[:MENTORED]->(mentee:Scholar)
-```
-
-There's no separate graph database to keep in sync with a vector store. You can use hypervectors to discover candidates and accumulate uncertain evidence, then jump straight back to the graph to verify which edges actually exist.
-
-## How hypervectors encode graph structure (and paths)
-
-Most developers encounter vectors as representations of *individual items*, like a paragraph of text or an image. Structural HDC goes one step further: it encodes a node's **relationships** into a single fixed-width hypervector stored right on that node.
-
-Imagine a scholar **A** who mentored **B** and **C**, and was in turn mentored by **X**. In a graph database, you'd keep two adjacency lists for **A**, one for incoming mentors and one for outgoing mentees. In structural HDC, we treat each direction as a *role* and the neighbours in that direction as its *fillers*:
-
-| Role | Fillers for Scholar A |
-|---|---|
-| `MENTOR` (incoming) | X |
-| `MENTEE` (outgoing) | B, C |
-
-Each scholar gets a random bipolar identity vector $h_u \in \{-1, +1\}^{4096}$ (`identity_hv`), and each direction gets its own random role vector ($k_{\mathrm{mentor}}$ and $k_{\mathrm{mentee}}$). Because random high-dimensional vectors are nearly orthogonal to one another, their dot products stay close to zero unless two vectors match.
-
-To build **A**'s neighbourhood vector (`structure_hv`), we **bind** ($\otimes$, element-wise multiplication) each neighbour's identity with its role, and **bundle** ($\oplus$, unnormalized integer addition) every term into one vector:
+For a laureate's hybrid property hypervector (`p2_hybrid_hv`), we bind discrete structured fields to their role hypervectors and bundle them with the scholar's 768-dimensional Nomic `motivation` embedding projected into $\{-1, +1\}^{4096}$ through a fixed, seeded Rademacher matrix $R \in \{-1, +1\}^{768 \times 4096}$:
 
 ```math
-S_A =
-\bigl(k_{\mathrm{mentor}} \otimes h_X\bigr)
-\oplus
-\bigl(k_{\mathrm{mentee}} \otimes h_B\bigr)
-\oplus
-\bigl(k_{\mathrm{mentee}} \otimes h_C\bigr)
+P_{\mathrm{Bohr}} =
+\bigl(r_{\mathrm{category}} \otimes h_{\mathrm{Physics}}\bigr)
+\oplus \bigl(r_{\mathrm{birth\text{-}country}} \otimes h_{\mathrm{Denmark}}\bigr)
+\oplus \bigl(r_{\mathrm{birth\text{-}city}} \otimes h_{\mathrm{Copenhagen}}\bigr)
+\oplus \bigl(r_{\mathrm{affiliation}} \otimes h_{\mathrm{Copenhagen\ University}}\bigr)
+\oplus \bigl(r_{\mathrm{motivation}} \otimes \operatorname{sign}(e_{\mathrm{motivation}} R)\bigr)
 ```
 
-That single vector now carries **A**'s directed neighbourhood, and three operations fall straight out of the algebra:
+For a scholar's structural hypervector (`s1_structure_hv`), we pair each scholar's orthogonal identity hypervector (`s0_identity_hv`) with two directional roles ($r_{\mathrm{mentor}}$ for incoming edges, $r_{\mathrm{mentee}}$ for outgoing edges):
 
-1. **Recovering neighbours and following paths (unbinding):** Every coordinate of $k_{\mathrm{mentee}}$ is $+1$ or $-1$, so multiplying by $k_{\mathrm{mentee}}$ a second time cancels the role ($k_{\mathrm{mentee}} \otimes k_{\mathrm{mentee}} = \mathbf{1}$). Computing $S_A \otimes k_{\mathrm{mentee}}$ leaves $h_B \oplus h_C$ plus near-orthogonal noise from **X**. Scoring that query against `identity_hv` with an unnormalized dot product gives roughly $+1$ per matching term (after dividing by $D = 4096$) for **B** and **C**, and roughly $0$ for everyone else, including **A**'s mentor **X**. Because you get back actual scholar IDs, you can immediately fetch **B**'s or **C**'s `structure_hv` and follow the next hop, or bundle two unbindings together to meet in the middle of a multi-hop path.
-2. **Finding structurally similar nodes (geometry):** If two scholars share mentors or mentees, their `structure_hv` vectors share the exact same bound terms. Taking the dot product of $S_u$ against every other scholar's $S_v$ counts their overlapping mentorships directly, even when there's no edge between $u$ and $v$.
-3. **Accumulating partial or conflicting clues (composability):** Instead of unbinding from an existing scholar, you can construct a *hypothetical* neighbourhood vector from a set of clues, $q = q_1 \oplus q_2 \oplus q_3 \oplus q_4$, and score it against `structure_hv`. Because the dot product distributes over the sum, each true clue adds about $+1$ and a mistaken clue contributes about $0$.
+```math
+S_{\mathrm{Bohr}} =
+\bigl(r_{\mathrm{mentor}} \otimes h_{\mathrm{Thomson}}\bigr)
+\oplus \bigl(r_{\mathrm{mentor}} \otimes h_{\mathrm{Rutherford}}\bigr)
+\oplus \bigl(r_{\mathrm{mentee}} \otimes h_{\mathrm{Heisenberg}}\bigr)
+\oplus \bigl(r_{\mathrm{mentee}} \otimes h_{\mathrm{Pauli}}\bigr)
+\oplus \dots
+```
 
-## Five queries: Naive GraphRAG vs. Structural HDC
+Non-laureates (2,721 of 3,447 rows) carry no birthplace, affiliation, or prize motivation in the source dataset. In `p1_cat_hv` and `p2_hybrid_hv`, they receive a single unit-scale `non_laureate` marker that is near-orthogonal to all laureate roles (preventing zero-norm vectors in cosine search and 3D SVD projections). In `s1_structure_hv`, however, non-laureates such as **Arnold Sommerfeld** and **Viktor Weisskopf** have rich neighbourhoods purely from their `MENTORED` edges.
 
-Running [src/demo.py](src/demo.py) walks through five progressive queries comparing Naive GraphRAG against Structural HDC, executing all vector searches directly on the LanceDB `Scholar` table without loading the full matrix into memory:
+## Five retrieval patterns: Naive GraphRAG vs. Property-HV vs. Structural HDC
 
-| Query | What we're asking | Naive GraphRAG (Cypher) | Structural HDC (LanceDB `dot`) |
-|---|---|---|---|
-| **Q1. 1-hop + filter** | Which of Ernest Rutherford's mentees were laureates? | 12 Scholars | The same 12 Scholars |
-| **Q2. 2-hop meet-in-the-middle** | Which mentees of J.J. Thomson mentored Werner Heisenberg? | Max Born, Niels Bohr | Max Born, Niels Bohr |
-| **Q3. 3-hop triangle** | Did another mentee of Thomson mentor either of those two Scholars? | Rutherford → Bohr | Rutherford → Bohr |
-| **Q4. Conflicting evidence** | Mentors: Thomson, Rutherford. Mentees: Heisenberg, Chadwick. Who is it? | **No match** (empty intersection) | **Niels Bohr #1** (`2.80`: `+1.05`, `+0.88`, `+0.99`, `-0.13`) |
-| **Q5. Structural similarity** | Who has the most similar mentorship neighbourhood to Niels Bohr? | Requires writing an explicit shared-neighbour pattern | **Max Born** (`7.21`), **Arnold Sommerfeld** (`3.94`) |
+Running [src/demo.py](src/demo.py) prints the full five-lens neighbour comparison (Part 1) followed by five retrieval patterns (Part 2), executing every vector search directly inside LanceDB without loading an $N \times D$ matrix into TorchHD:
 
-In Q4, strict Cypher treats all four clues as mandatory constraints (a set intersection), so one misattributed edge empties the result. Bundling those four clues in `structure_hv` space keeps the three valid signals intact (`+1.05 + 0.88 + 0.99`) while the wrong clue contributes noise (`-0.13`), ranking Niels Bohr clearly ahead of every two-clue runner-up (Appleton, Geiger, Born, Rutherford). Once Bohr surfaces, we can check his neighbourhood in the graph to see which three edges hold and catch the misattributed one.
+| Query | Pattern | Naive GraphRAG (`t1`/`t2` + Cypher) | Property-HV (`p2_hybrid_hv`) | Structural HDC (`s1` + `s0`) |
+|---|---|---|---|---|
+| **Q1. 1-hop + filter** | Entity $\to$ 1-hop traversal (Rutherford's laureate mentees) | 12 laureates via Cypher | — | Exact same 12 laureates via $S_{\mathrm{Rutherford}} \otimes r_{\mathrm{mentee}}$ on `s0_identity_hv` |
+| **Q2. 2-hop composition** | Multi-hop + scalar filters (Denmark-born $\to$ mentee $\to$ Physics laureate) | 15 Physics laureates via 2-hop Cypher | — | Exact same 15 Physics laureates via 2-hop unbinding |
+| **Q3. Danish atomic physicists + links** | Associative-first $\to$ Graph-later | `t1`: Niels Bohr (`0.77`), Wolfgang Ketterle (`0.75`, Germany), Aage Bohr (`0.74`); tight `0.03` spread | **Niels Bohr (`2.52`), Aage Bohr (`2.47`)** cleanly `+0.9` ahead of #3 (`1.57`, Poland), then Cypher reveals `Niels Bohr -> Aage N. Bohr` | — |
+| **Q4a. Rutherford mentees by topic** | Graph-first $\to$ Associative-later | Cypher finds 12 mentees | Ranks those 12 via `r_motivation` query: **Niels Bohr #1 (`0.611`)**, Cockcroft (`0.521`), Walton (`0.513`) | — |
+| **Q4b. Structural twins** | Implicit topology $\to$ Graph verification | Needs an explicit shared-neighbour Cypher pattern | Misses Max Born and non-laureates | **Max Born #1 (`7.15`)**, **Arnold Sommerfeld #2 (`4.58`, non-laureate)** for Bohr; **Wolfgang Pauli #1 (`5.32`)** for Heisenberg; verified in Cypher |
+| **Q5. Conflicting clues** | 3 true + 1 spurious mentorship clue (Chadwick) | **0 rows** (strict 4-edge `MATCH` collapses) | — | **Niels Bohr #1 (`2.93`: `+0.93`, `+1.10`, `+0.87`, `+0.03`)**, `+0.97` ahead of #2; Cypher catches the wrong clue |
 
 ## Run it locally
 
@@ -87,38 +75,39 @@ uv run python src/demo.py
 uv run python src/check.py
 ```
 
-The first build downloads the quantized Nomic text embedding model (`nomic-ai/nomic-embed-text-v1.5-Q`) into `.fastembed_cache/` and writes `lance_store/`.
+The first build downloads the quantized Nomic model (`nomic-ai/nomic-embed-text-v1.5-Q`) into `.fastembed_cache/` and writes `nobel_network/`.
 
 <details>
-<summary>Code tour: what each file does (~330 lines of Python total)</summary>
+<summary>Code tour: what each file does</summary>
 
-- [src/build.py](src/build.py): Loads `data/scholars.json` and `data/mentorship_edges.json`, writes the `Scholar` and `MENTORED` Lance tables, exports the directed CSR graph via `lance-csr`, encodes `identity_hv` and `structure_hv`, and writes both hypervector columns back onto `Scholar`.
-- [src/hdc.py](src/hdc.py): Unnormalized `int16` MAP encoding (`encode`), exact `float16` → `int16` round-trip decoding (`as_int16`), and LanceDB dot-distance scaling (`dot_score`).
-- [src/graph.py](src/graph.py): Naive GraphRAG baseline (resolves scholar names via cosine search over Nomic profile embeddings, then executes Q1–Q4 in Cypher via `lance-csr`).
-- [src/demo.py](src/demo.py): Runs Q1–Q5 side by side, fetching only anchor rows and executing all dot-product searches directly in LanceDB.
-- [src/check.py](src/check.py): Smoke checks for encoding direction, isolated nodes, Q1–Q5 parity, additive Q4 clue sums, and the corrected Q4 Cypher motif (replacing Chadwick with Wolfgang Pauli).
 - [src/util.py](src/util.py): Shared paths, FastEmbed configuration, and `lance-csr` `GraphConfig`.
+- [src/hdc.py](src/hdc.py): Deterministic `int16` MAP role/token/identity generators, fixed seeded Rademacher projection, categorical (`p1`), hybrid (`p2`), and structural (`s1`) encoders, and streaming `float16` PyArrow serialization with lossless round-trip checks.
+- [src/build.py](src/build.py): Reads `data/scholars.json` and `data/mentorship_edges.json`, writes `Scholar` and `MENTORED` Lance tables, streams `p1_cat_hv` and `p2_hybrid_hv`, exports directed CSR arrays via `lance-csr`, and streams `s0_identity_hv` and `s1_structure_hv` back onto `Scholar`.
+- [src/graph.py](src/graph.py): Naive GraphRAG entity resolution (`t1_text_emb`) and Cypher queries for Q1–Q5 and DataProbe trail verification.
+- [src/demo.py](src/demo.py): Prints the Part 1 five-lens neighbour comparison and the Part 2 Q1–Q5 comparison, fetching only anchor rows and running all searches directly in LanceDB.
+- [src/check.py](src/check.py): Verifies directional unbinding, isolated nodes, non-laureate orthogonality, exact `int16` $\leftrightarrow$ `float16` round-trip across all 3,447 rows, five-lens rankings, Q1–Q5 parity, and Q5 additive score decomposition.
 
 </details>
 
 <details>
-<summary>Encoding and storage notes (unnormalized int16 MAP in TorchHD, float16 in LanceDB)</summary>
+<summary>Encoding and storage notes (int16 MAP in TorchHD, lossless float16 in LanceDB)</summary>
 
-- Every MAP operation (`torchhd.bind` and `torchhd.bundle`) runs in unnormalized signed 16-bit integer arithmetic (`torch.int16`) at $D = 4096$ with fixed seeds (`1337` for roles, `1338` for identities). Nothing is normalized, so a single matching term contributes about $D$ to the dot product regardless of how many neighbours a scholar has.
-- Hypervectors are stored in LanceDB as exact `float16` fixed-size lists, because Lance currently doesn't support dot or cosine distance metrics on integer arrays (only Hamming distance). All integer sums in this graph round-trip losslessly through `float16`, and `as_int16()` asserts exact integer fidelity on read.
-- LanceDB's `.distance_type("dot")` returns $1 - x \cdot y$, so `(1.0 - _distance) / 4096` converts each hit directly into approximate matching-clue units.
+- All TorchHD `bind` and `bundle` operations run in unnormalized signed 16-bit integer arithmetic (`torch.int16`) at $D = 4096$. Nothing is normalized, so each matching term contributes about $+D$ (`+1.0` after dividing by `4096`) regardless of node degree.
+- Hypervectors are streamed into PyArrow `FixedSizeList<float16>[4096]` columns in 256-row chunks—no $N \times D$ TorchHD matrix is materialized during build or query.
+- Why `float16` storage? Lance (`lancedb==0.42.1`) rejects `int16` arrays for `.distance_type("dot")` and `.distance_type("cosine")` (accepting `float16`/`float32`/`float64` or `uint8`). IEEE 754 `float16` represents every integer in `[-2048, +2048]` bit-for-bit losslessly, and `validate_exact_float16()` / `as_int16()` enforce exact integer fidelity on write and read.
+- LanceDB's `.distance_type("dot")` returns $1 - x \cdot y$ on a brute-force exact scan (no vector index needed at 3,447 rows), so `(1.0 - _distance) / 4096` converts each hit directly into approximate matching-term units.
 
 </details>
 
-## Explore hyperspace and the graph in DataProbe
+## Explore all six columns in DataProbe
 
-Because both lenses live in the same `lance_store/` directory, you can inspect them interactively in [DataProbe](https://github.com/hyperdimensionalcomputingai/DataProbe):
+Open `nobel_network/` directly in [DataProbe](https://github.com/hyperdimensionalcomputingai/DataProbe):
 
-1. Open `lance_store/` in DataProbe, mapping `Scholar.id` as the node key and `MENTORED.mentor_id` → `MENTORED.mentee_id` as the directed relationship.
-2. In the 3D vector view, toggle between `embedding` (text profile similarity) and `structure_hv` (structural neighbourhood similarity).
-3. Select **Niels Bohr** in `structure_hv` to see **Max Born** surface as his closest structural neighbour, then switch to the graph view and run the Cypher queries from [src/graph.py](src/graph.py) to visually trace the shared mentorship paths and verify which Q4 edges actually exist.
+1. Map `Scholar.id` as the node key and `MENTORED.mentor_id` $\to$ `MENTORED.mentee_id` as the directed relationship.
+2. In the **Embeddings** 3D view, switch through `s0_identity_hv` (uniform noise), `t1_text_emb` and `t2_text_emb` (topic clusters), `p1_cat_hv` and `p2_hybrid_hv` (structured attribute clusters), and `s1_structure_hv` (radiating mentorship filaments).
+3. Select **Niels Bohr** and flip from `p2_hybrid_hv` (**Aage N. Bohr**) to `s1_structure_hv` (**Max Born**), then jump to the graph view to inspect Bohr and Born's six shared mentees, select **Werner Heisenberg** in `s1_structure_hv` to discover **Wolfgang Pauli**, and verify their shared mentees **Felix Bloch** and **Viktor Weisskopf**.
 
 ## Licence and data attribution
 
 - Code is licensed under the [Apache License 2.0](LICENSE) (Copyright 2026 Hyperdimensional Computing LLC).
-- Dataset attribution and terms are in [NOTICE.md](NOTICE.md) and [LICENSE-DATA](LICENSE-DATA).
+- Dataset attribution and terms are in [NOTICE.md](NOTICE.md) and [data/LICENSE-DATA](data/LICENSE-DATA).
