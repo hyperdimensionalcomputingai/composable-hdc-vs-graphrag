@@ -31,14 +31,14 @@ All six columns live on the exact same `Scholar.lance` table alongside scalar at
 | `t2_text_emb` | `float32[768]` | Nomic embedding of concatenated profile text **without** scholar name (`NULL` for metadata-free non-laureates) | **Max Planck** #1 (`0.906`), **Lawrence Bragg** #2 (`0.904`) — pure topic and era similarity |
 | `p1_cat_hv` | `float16[4096]` | `int16` MAP bundle of discrete key-value roles (`category`, `birth_country`, `birth_city`, `affiliation`, `affiliation_country`); no name | **Aage N. Bohr** #1 (`0.799`) from shared Danish Physics attributes; other Danish laureates tie around `0.60` |
 | `p2_hybrid_hv` | `float16[4096]` | `p1_cat_hv` $\oplus$ $(r_{\mathrm{motivation}} \otimes \mathrm{Rademacher}(\mathrm{motivation}))$ | **Aage N. Bohr** #1 (`0.764`), while Rademacher-projected motivation text breaks ties and surfaces domain peers like Ben R. Mottelson |
-| `s0_identity_hv` | `float16[4096]` | Random bipolar `int16` signature $h_u \in \{-1, +1\}^{4096}$ per scholar | Uniform near-orthogonal noise cloud — the lookup key paired with `s1_structure_hv` |
+| `s0_identity_hv` | `float16[4096]` | Random bipolar `int16` signature $h_u \in \lbrace -1, +1 \rbrace^{4096}$ per scholar | Uniform near-orthogonal noise cloud — the lookup key paired with `s1_structure_hv` |
 | `s1_structure_hv` | `float16[4096]` | Bundled directed mentorship neighbourhood: incoming `MENTOR` and outgoing `MENTEE` terms | **Max Born** #1 (`7.15` dot/D, `0.303` cos) — 1 shared mentor, 6 shared mentees, zero direct edge; brings non-laureates like **Arnold Sommerfeld** into focus |
 
 ### How the hypervector encodings work
 
 Both property hypervectors and structural hypervectors use the exact same `int16` MAP algebra: element-wise multiplication for binding ($\otimes$) and unnormalized integer addition for bundling ($\oplus$).
 
-For a laureate's hybrid property hypervector (`p2_hybrid_hv`), we bind discrete structured fields to their role hypervectors and bundle them with the scholar's 768-dimensional Nomic `motivation` embedding projected into $\{-1, +1\}^{4096}$ through a fixed, seeded Rademacher matrix $R \in \{-1, +1\}^{768 \times 4096}$:
+For a laureate's hybrid property hypervector (`p2_hybrid_hv`), we bind discrete structured fields to their role hypervectors and bundle them with the scholar's 768-dimensional Nomic `motivation` embedding projected into $\lbrace -1, +1 \rbrace^{4096}$ through a fixed, seeded Rademacher matrix $R \in \lbrace -1, +1 \rbrace^{768 \times 4096}$:
 
 ```math
 P_{\mathrm{Bohr}} =
@@ -46,7 +46,7 @@ P_{\mathrm{Bohr}} =
 \oplus \bigl(r_{\mathrm{birth\text{-}country}} \otimes h_{\mathrm{Denmark}}\bigr)
 \oplus \bigl(r_{\mathrm{birth\text{-}city}} \otimes h_{\mathrm{Copenhagen}}\bigr)
 \oplus \bigl(r_{\mathrm{affiliation}} \otimes h_{\mathrm{Copenhagen\ University}}\bigr)
-\oplus \bigl(r_{\mathrm{motivation}} \otimes \operatorname{sign}(e_{\mathrm{motivation}} R)\bigr)
+\oplus \bigl(r_{\mathrm{motivation}} \otimes \mathrm{sign}(e_{\mathrm{motivation}} R)\bigr)
 ```
 
 For a scholar's structural hypervector (`s1_structure_hv`), we pair each scholar's orthogonal identity hypervector (`s0_identity_hv`) with two directional roles ($r_{\mathrm{mentor}}$ for incoming edges, $r_{\mathrm{mentee}}$ for outgoing edges):
