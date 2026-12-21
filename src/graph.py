@@ -1,6 +1,4 @@
-"""Cypher queries and Naive GraphRAG entity resolution over the shared Lance store."""
-
-from util import embedder
+"""Cypher queries and scalar name resolution over the shared Lance store."""
 
 # Q1 (also reused by Q4a): 1-hop outgoing traversal with a scalar filter on reached nodes.
 Q1_RUTHERFORD_LAUREATES = """
@@ -65,21 +63,14 @@ RETURN m.name AS name ORDER BY name
 
 
 def resolve_names(scholars, names: dict[str, str]) -> dict[str, int]:
-    """Resolve scholar names via cosine search on t1_text_emb (Naive GraphRAG step 1)."""
-    model = embedder()
+    """Resolve scholar names via exact LanceDB metadata filtering on Scholar.name."""
     resolved: dict[str, int] = {}
     for key, name in names.items():
-        query = next(model.embed(["search_query: " + name]))
-        hit = (
-            scholars.search(query, vector_column_name="t1_text_emb")
-            .distance_type("cosine")
-            .select(["id", "name", "_distance"])
-            .limit(1)
-            .to_list()[0]
-        )
-        if hit["name"] != name:
-            raise ValueError(f"Expected {name!r}, resolved {hit['name']!r}")
-        resolved[key] = hit["id"]
+        escaped = name.replace("'", "''")
+        hits = scholars.search().where(f"name = '{escaped}'").select(["id", "name"]).limit(2).to_list()
+        if len(hits) != 1:
+            raise ValueError(f"Expected exactly 1 row for {name!r}, found {len(hits)}")
+        resolved[key] = hits[0]["id"]
     return resolved
 
 

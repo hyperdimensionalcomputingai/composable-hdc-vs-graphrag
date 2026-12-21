@@ -6,7 +6,7 @@ import torchhd
 
 from demo import (
     ANCHOR_NAMES,
-    compare_five_lenses,
+    compare_three_lenses,
     fetch_int16_vectors,
     run_q1_unbinding,
     run_q2_multihop,
@@ -62,18 +62,17 @@ def check_encoding_invariants(scholars) -> None:
     else:
         raise AssertionError("validate_exact_float16 failed to reject out-of-range int16 value.")
 
-    # 4. Verify NULL layout (non-laureates in t2/p1/p2; isolated nodes in s1) and exact int16.
+    # 4. Verify NULL layout (non-laureates in e1/e2; isolated nodes in e3) and exact int16.
     rows = (
         scholars.search()
         .select(
             [
                 "id",
                 "is_laureate",
-                "t2_text_emb",
-                "p1_cat_hv",
-                "p2_hybrid_hv",
+                "e1_text_emb",
+                "e2_property_hv",
                 "s0_identity_hv",
-                "s1_structure_hv",
+                "e3_structure_hv",
             ]
         )
         .limit(4000)
@@ -81,24 +80,22 @@ def check_encoding_invariants(scholars) -> None:
     )
     assert len(rows) == 3447
     laureate_count = 0
-    null_s1_count = 0
+    null_e3_count = 0
     for row in rows:
         _ = as_int16(row["s0_identity_hv"])
-        if row["s1_structure_hv"] is None:
-            null_s1_count += 1
+        if row["e3_structure_hv"] is None:
+            null_e3_count += 1
         else:
-            _ = as_int16(row["s1_structure_hv"])
+            _ = as_int16(row["e3_structure_hv"])
         if row["is_laureate"]:
             laureate_count += 1
-            assert row["t2_text_emb"] is not None
-            _ = as_int16(row["p1_cat_hv"])
-            _ = as_int16(row["p2_hybrid_hv"])
+            assert row["e1_text_emb"] is not None
+            _ = as_int16(row["e2_property_hv"])
         else:
-            assert row["t2_text_emb"] is None
-            assert row["p1_cat_hv"] is None
-            assert row["p2_hybrid_hv"] is None
+            assert row["e1_text_emb"] is None
+            assert row["e2_property_hv"] is None
     assert laureate_count == 726
-    assert null_s1_count == 73
+    assert null_e3_count == 73
 
 
 def check_queries(scholars, engine, ids: dict[str, int]) -> None:
@@ -114,15 +111,15 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
     assert len(naive["Q2"]) == 15
     assert q2_hdc == naive["Q2"], f"Q2 mismatch: {q2_hdc} != {naive['Q2']}"
 
-    # Q3: Composed p2_hybrid_hv query surfaces Niels Bohr & Aage N. Bohr and reveals their edge.
+    # Q3: Composed e2_property_hv query surfaces Niels Bohr & Aage N. Bohr and reveals their edge.
     q3 = run_q3_associative_first(scholars, engine)
-    p2_top2 = {h["name"] for h in q3["p2_hits"][:2]}
-    assert p2_top2 == {"Niels Bohr", "Aage N. Bohr"}, f"Unexpected Q3 p2 top-2: {p2_top2}"
-    assert ("Niels Bohr", "Aage N. Bohr") in q3["p2_edges"]
+    e2_top2 = {h["name"] for h in q3["e2_hits"][:2]}
+    assert e2_top2 == {"Niels Bohr", "Aage N. Bohr"}, f"Unexpected Q3 e2 top-2: {e2_top2}"
+    assert ("Niels Bohr", "Aage N. Bohr") in q3["e2_edges"]
 
     # Q4: Graph-first -> associative-later (Q4a) and structural peers verified in Cypher (Q4b).
     q4 = run_q4_graph_first_and_structural(scholars, engine, ids)
-    assert q4["rutherford_mentees_p2_ranked"][0]["name"] == "Niels Bohr"
+    assert q4["rutherford_mentees_e2_ranked"][0]["name"] == "Niels Bohr"
     assert q4["bohr_structural_peers"][0]["name"] == "Max Born"
     assert q4["bohr_born_verified"]["direct_links"] == 0
     assert q4["bohr_born_verified"]["shared_mentors"] == ["J.J. Thomson"]
@@ -133,13 +130,12 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
         "Viktor Weisskopf",
     }
 
-    # Five-lens check on Bohr: p1 and p2 rank Aage #1 without name; s1 ranks Max Born #1.
-    bohr_lenses = compare_five_lenses(scholars, ids["bohr"])
-    assert bohr_lenses["t1_text_emb"][0]["name"] == "Aage N. Bohr"
-    assert bohr_lenses["p1_cat_hv"][0]["name"] == "Aage N. Bohr"
-    assert bohr_lenses["p2_hybrid_hv"][0]["name"] == "Aage N. Bohr"
-    assert bohr_lenses["s1_structure_dot"][0]["name"] == "Max Born"
-    assert bohr_lenses["s1_structure_cos"][0]["name"] == "Max Born"
+    # Three-lens check on Bohr: e1 ranks Max Planck #1, e2 ranks Aage #1, e3 ranks Max Born #1.
+    bohr_lenses = compare_three_lenses(scholars, ids["bohr"])
+    assert bohr_lenses["e1_text_emb"][0]["name"] == "Max Planck"
+    assert bohr_lenses["e2_property_hv"][0]["name"] == "Aage N. Bohr"
+    assert bohr_lenses["e3_structure_dot"][0]["name"] == "Max Born"
+    assert bohr_lenses["e3_structure_cos"][0]["name"] == "Max Born"
 
     # Q5: Strict Cypher collapses on Chadwick clue, recovers Bohr on Pauli clue; HDC recovers Bohr.
     assert naive["Q5"] == []
@@ -157,10 +153,10 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
             f"Additive breakdown mismatch for {row['name']}: {part_sum} vs {row['total']}"
         )
 
-    # Confirm LanceDB skips NULL p2_hybrid_hv rows for non-laureates cleanly.
-    bohr_p2 = fetch_int16_vectors(scholars, [ids["bohr"]], "p2_hybrid_hv")[ids["bohr"]]
+    # Confirm LanceDB skips NULL e2_property_hv rows for non-laureates cleanly.
+    bohr_e2 = fetch_int16_vectors(scholars, [ids["bohr"]], "e2_property_hv")[ids["bohr"]]
     non_laureate_hits = search_dot(
-        scholars, bohr_p2, "p2_hybrid_hv", limit=5, where="is_laureate = false"
+        scholars, bohr_e2, "e2_property_hv", limit=5, where="is_laureate = false"
     )
     assert non_laureate_hits == []
 

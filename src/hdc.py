@@ -109,8 +109,8 @@ def bundle_all(vectors) -> torch.Tensor:
     return acc
 
 
-def encode_categorical_property(record: dict) -> torch.Tensor | None:
-    """Encode a Scholar's discrete categorical fields into an int16 MAP hypervector (p1).
+def encode_property_row(record: dict, motivation_emb) -> torch.Tensor | None:
+    """Encode a Scholar's discrete attributes and Rademacher-projected motivation (e2).
 
     Returns None (stored as Arrow NULL) for non-laureates, who lack prize, birthplace, and
     affiliation metadata in the source data. Giving all 2,721 non-laureates an identical
@@ -149,23 +149,15 @@ def encode_categorical_property(record: dict) -> torch.Tensor | None:
                 terms.append(
                     torchhd.bind(ROLE_AFFILIATION_COUNTRY, token_hv("country", aff_country))
                 )
+    if motivation_emb is not None:
+        terms.append(torchhd.bind(ROLE_MOTIVATION, project_text_embedding(motivation_emb)))
     return bundle_all(terms)
 
 
-def encode_hybrid_property(cat_hv: torch.Tensor | None, motivation_emb) -> torch.Tensor | None:
-    """Combine categorical property_hv (p1) with a Rademacher-projected motivation vector (p2)."""
-    if cat_hv is None:
-        return None
-    if motivation_emb is None:
-        return cat_hv
-    mot_hv = torchhd.bind(ROLE_MOTIVATION, project_text_embedding(motivation_emb))
-    return torchhd.bundle(cat_hv, mot_hv)
-
-
 def encode_structure_row(mentors: list[int], mentees: list[int]) -> torch.Tensor | None:
-    """Encode one Scholar's directed MENTORED neighbourhood into an int16 MAP hypervector (s1).
+    """Encode one Scholar's directed MENTORED neighbourhood into an int16 MAP hypervector (e3).
 
-    Returns None (stored as Arrow NULL) for isolated scholars with zero MENTORED edges so
+    Returns None (stored as Arrow NULL) for isolated scholars with zero MENTORED relationships so
     they do not sit as zero-norm placeholder points at the origin in DataProbe's 3D view.
     """
     if not mentors and not mentees:
