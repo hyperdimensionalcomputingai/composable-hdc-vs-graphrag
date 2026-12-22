@@ -55,6 +55,10 @@ Open `nobel_network/` directly in [DataProbe](https://dataprobe.hdclabs.ai/) ([s
 2. In the **Embeddings** 3D view, switch through `text_emb` (topic clusters), `property_hv` (factorized attribute lattice), `identity_hv` (uniform noise sphere), and `structure_hv` (radiating mentorship filaments with non-laureates woven right beside laureates).
 3. Select **Niels Bohr**, watch his nearest neighbours flip from **Max Planck** (`text_emb`) to **Aage N. Bohr** (`property_hv`) to **Max Born** and **Arnold Sommerfeld** (`structure_hv`), then click into the graph view to verify their shared mentees.
 
+<p align="center">
+  <img src="assets/dataprobe-explore.gif" alt="Interactive 3D exploration of Scholar.structure_hv in DataProbe, coloured by Nobel laureate status, showing mentorship filaments with laureates and non-laureates woven together" width="760" />
+</p>
+
 ### How the hypervectors are built
 
 Both the property and structural hypervectors use the same MAP (**Multiply-Add-Permute**) algebra operations that we're familiar with, over 4,096-dimensional bipolar hypervectors. We perform element-wise multiplication for **binding** ($\otimes$) and element-wise addition for **bundling** ($\oplus$).
