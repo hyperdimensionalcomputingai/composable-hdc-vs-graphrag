@@ -29,7 +29,7 @@ To make the ideas concrete, we use a [curated mentorship network of Nobel laurea
 - **726 Nobel laureates** with rich biographical metadata (prize category, birthplace, institutional affiliation, and prize motivation).
 - **2,721 non-laureates** whose source records carry only a name (79% of the network).
 
-That metadata gap is what makes this dataset such a useful testbed: any retrieval method that relies solely on text embeddings goes blind on nearly four-fifths of the graph.
+This metadata gap is what makes this dataset such a useful testbed: any retrieval method that relies solely on text embeddings goes blind on nearly four-fifths of the graph.
 
 <p align="center">
   <img src="assets/mentorship-subgraph.jpg" alt="Ground-truth mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 directed MENTORED arrows" width="560" />
@@ -93,27 +93,15 @@ Visualizing a network in 3D builds intuition, yet the real test is how structura
 
 ### Q1. Can we reverse the encoding to recover exact neighbours?
 
-Because bipolar binding is self-inverse, binding Ernest Rutherford's `structure_hv` with $r_{\mathrm{mentee}}$ again cancels the role out and exposes his outgoing mentees directly on `Scholar.lance` (without touching `MENTORED`), recovering the exact same **12 Nobel laureate mentees** as Cypher ($N = 3{,}447$, $D = 4096$):
-
-<p align="center">
-  <img src="assets/q1-unbinding.svg" alt="Q1 diagram: unbinding Ernest Rutherford's structural hypervector with r_mentee produces a clean score separation between 0.25 and 0.89 around the 0.50 threshold, recovering all 12 laureate mentees while keeping mentor J.J. Thomson (0.15) and 714 non-mentees in crosstalk noise." width="820" />
-</p>
+Because bipolar binding is self-inverse, binding Ernest Rutherford's `structure_hv` with $r_{\mathrm{mentee}}$ again cancels the role out and exposes his outgoing mentees directly on `Scholar.lance` (without touching `MENTORED`), recovering the exact same **12 Nobel laureate mentees** as Cypher ($N = 3{,}447$, $D = 4096$).
 
 ### Q2. What happens when a query has a wrong clue before a 3-hop traversal?
 
-Given three real mentorship clues for Niels Bohr plus one misattributed clue (James Chadwick), strict 4-relationship Cypher `MATCH` returns **0 rows** and stalls at Step 0. While a hand-written `OPTIONAL MATCH` soft-counting query recovers Bohr (`3/4`) and four runners-up (`2/4`), `structure_hv` delivers that soft ranking by default, flags **`mentee Chadwick (+0.03)`** automatically via additive per-clue attribution, and hands Niels Bohr to `lance-csr` to verify 3/4 clues and expand 3 hops to all **21 Physics Nobel laureates** (also verified 21/21 via batched `structure_hv` unbinding in 11 scans):
-
-<p align="center">
-  <img src="assets/q2-conflicting-clues-rescue.svg" alt="Q2 diagram: strict Cypher returns 0 rows on 4 clues with one bad Chadwick clue, while two-lens retrieval uses structure_hv to rank Niels Bohr first (2.93) and flag Chadwick (+0.03), then hands off to lance-csr to expand 3 hops through metadata-free non-laureates to 21 Physics Nobel laureates." width="860" />
-</p>
+Given three real mentorship clues for Niels Bohr plus one misattributed clue (James Chadwick), strict 4-relationship Cypher `MATCH` returns **0 rows** and stalls at Step 0. While a hand-written `OPTIONAL MATCH` soft-counting query recovers Bohr (`3/4`) and four runners-up (`2/4`), `structure_hv` delivers that soft ranking by default, flags **`mentee Chadwick (+0.03)`** automatically via additive per-clue attribution, and hands Niels Bohr to `lance-csr` to verify 3/4 clues and expand 3 hops to all **21 Physics Nobel laureates** (19 of 25 paths crossing metadata-free non-laureates; batched `structure_hv` unbinding also matches 21/21 in 11 scans).
 
 ### Q3. How do structural hypervectors handle supernodes?
 
-Our `MENTORED` graph peaks at degree 33 (`Justus von Liebich`, median 3, p99 13), so to test a real hub we use institutional affiliation country **`USA` (384 laureates)**. Just as RAG splits long PDFs into fixed-size chunks, splitting high-degree nodes into fixed-capacity $B = 32$ structural hypervector chunks (`USA` becomes 12 chunks; normal nodes stay 1 row) and scoring one clue at a time with **per-clue thresholded MaxSim** eliminates crosstalk collapse ($N = 3{,}447$, $D = 4096$, $D / B = 128$):
-
-<p align="center">
-  <img src="assets/q3-supernode-chunking.svg" alt="Q3 diagram: cramming 384 USA-affiliated laureates into one hypervector yields 162 false positives on unbinding and drifts a 3-of-4 clue score to 2.45; splitting into 12 fixed-capacity B=32 chunks and applying per-clue thresholded MaxSim recovers 384/384 with 0 false positives and scores USA at 3.12 (0.93 + 1.15 + 1.03 + 0.00)." width="860" />
-</p>
+Our `MENTORED` graph peaks at degree 33 (`Justus von Liebich`, median 3, p99 13), so to test a real hub we use institutional affiliation country **`USA` (384 laureates)**. Cramming all 384 into one hypervector yields `363/384` on unbinding with **162 false positives** and drifts a 3-of-4 clue score down to `2.45`. Just as RAG splits long PDFs into fixed-size chunks, splitting high-degree nodes into fixed-capacity $B = 32$ structural hypervector chunks (`USA` becomes 12 chunks; normal nodes stay 1 row) and scoring one clue at a time with **per-clue thresholded MaxSim** recovers **`384/384` with 0 false positives** and scores **`USA: 3.12`**, `Germany: 0.98`, and `0.00` on all 25 other countries ($N = 3{,}447$, $D = 4096$, $D / B = 128$):
 
 ```math
 \text{score}(u) = \sum_{q \in \text{clues}} m(q, u), \qquad
