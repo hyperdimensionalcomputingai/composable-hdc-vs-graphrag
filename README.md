@@ -40,7 +40,7 @@ All vector embedding and hypervector columns live side by side on the same `Scho
 
 | Column | Type | What it encodes | Nearest to Niels Bohr |
 |---|---|---|---|
-| `text_emb` | `float32[768]` | Nomic text embedding of biographical fields (`NULL` for the 2,721 name-only non-laureates) | **Max Planck** #1 (`0.906`), **Lawrence Bragg** #2 (`0.904`), topical similarity |
+| `text_emb` | `float16[768]` | Nomic text embedding of biographical fields (`NULL` for the 2,721 name-only non-laureates) | **Max Planck** #1 (`0.906`), **Lawrence Bragg** #2 (`0.904`), topical similarity |
 | `property_hv` | `float16[4096]` | Explicit MAP bundle of 5 discrete attributes $\oplus$ projected prize motivation (`NULL` for non-laureates) | **Aage N. Bohr** #1 (`0.764`), matching Danish Physics profile |
 | `structure_hv` | `float16[4096]` | Directed mentorship neighbourhood (incoming mentors $\oplus$ outgoing mentees; `NULL` only for 73 isolated scholars) | **Max Born** #1 (`7.15` dot/D, `0.303` cos) and non-laureate **Arnold Sommerfeld** (`4.58` dot/D) with zero direct relationship to Bohr |
 | `identity_hv` *(key)* | `float16[4096]` | Random bipolar handle $I_u \in \lbrace -1, +1 \rbrace^{4096}$ per scholar | Uniform near-orthogonal noise sphere; algebraic handle paired with `structure_hv` for encoding and unbinding |

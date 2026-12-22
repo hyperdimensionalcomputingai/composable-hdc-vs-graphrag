@@ -36,7 +36,7 @@ SCHOLAR_SCHEMA = pa.schema(
         ("affiliations", pa.string()),
         ("motivation", pa.string()),
         ("profile_text", pa.string()),
-        ("text_emb", pa.list_(pa.float32(), EMB_DIM)),
+        ("text_emb", pa.list_(pa.float16(), EMB_DIM)),
         ("property_hv", pa.list_(pa.float16(), DIM)),
     ]
 )
@@ -128,7 +128,7 @@ def main():
     )
     text_embs: list[object] = [None] * len(scholars)
     for idx, emb in zip(laureate_indices, laureate_text_embs, strict=True):
-        text_embs[idx] = emb
+        text_embs[idx] = emb.astype("float16")
 
     # Embed Nobel motivations only for laureates to feed property_hv's Rademacher projection.
     laureate_mot_embs = list(
