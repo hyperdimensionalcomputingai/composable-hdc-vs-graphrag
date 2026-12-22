@@ -64,7 +64,7 @@ def identity_hv(csr_pos: int) -> torch.Tensor:
     """Return the deterministic int16 MAP identity hypervector for a dense CSR node position.
 
     Indexed by the dense 0..N-1 CSR position from lance-csr export_graph() at build time;
-    at query time, always read stored s0_identity_hv rows from LanceDB rather than assuming
+    at query time, always read stored identity_hv rows from LanceDB rather than assuming
     Scholar.id equals csr_pos. The bounded cache avoids materializing an N x D matrix.
     """
     return _random_bipolar_int16(_seed_from_key(DOMAIN_IDENTITY, str(csr_pos)))
@@ -111,7 +111,7 @@ def bundle_all(vectors) -> torch.Tensor:
 
 
 def encode_property_row(record: dict, motivation_emb) -> torch.Tensor | None:
-    """Encode a Scholar's discrete attributes and Rademacher-projected motivation (e2).
+    """Encode a Scholar's discrete attributes and Rademacher-projected motivation (property_hv).
 
     Returns None (stored as Arrow NULL) for non-laureates, who lack prize, birthplace, and
     affiliation metadata in the source data. Giving all 2,721 non-laureates an identical
@@ -156,7 +156,7 @@ def encode_property_row(record: dict, motivation_emb) -> torch.Tensor | None:
 
 
 def encode_structure_row(mentors: list[int], mentees: list[int]) -> torch.Tensor | None:
-    """Encode one Scholar's directed MENTORED neighbourhood into an int16 MAP hypervector (e3).
+    """Encode one Scholar's directed MENTORED neighbourhood into an int16 MAP hypervector.
 
     Returns None (stored as Arrow NULL) for isolated scholars with zero MENTORED relationships so
     they do not sit as zero-norm placeholder points at the origin in DataProbe's 3D view.

@@ -78,7 +78,7 @@ def check_encoding_invariants(scholars) -> None:
             raise AssertionError(f"encode_structure_chunks failed to reject chunk_size={bad_size}.")
 
     assert len(vectors_to_float16_column([])) == 0
-    assert fetch_int16_vectors(scholars, [], "s0_identity_hv") == {}
+    assert fetch_int16_vectors(scholars, [], "identity_hv") == {}
     try:
         validate_exact_float16(torch.tensor([MAX_EXACT_FLOAT16_INT + 1], dtype=torch.int16))
     except ValueError:
@@ -86,17 +86,17 @@ def check_encoding_invariants(scholars) -> None:
     else:
         raise AssertionError("validate_exact_float16 failed to reject out-of-range int16 value.")
 
-    # 4. Verify NULL layout (non-laureates in e1/e2; isolated nodes in e3) and exact int16.
+    # 4. Verify NULL layout (non-laureates in text_emb/property_hv; isolated in structure_hv).
     rows = (
         scholars.search()
         .select(
             [
                 "id",
                 "is_laureate",
-                "e1_text_emb",
-                "e2_property_hv",
-                "s0_identity_hv",
-                "e3_structure_hv",
+                "text_emb",
+                "property_hv",
+                "identity_hv",
+                "structure_hv",
             ]
         )
         .limit(4000)
@@ -104,32 +104,32 @@ def check_encoding_invariants(scholars) -> None:
     )
     assert len(rows) == 3447
     laureate_count = 0
-    null_e3_count = 0
+    null_structure_count = 0
     for row in rows:
-        _ = as_int16(row["s0_identity_hv"])
-        if row["e3_structure_hv"] is None:
-            null_e3_count += 1
+        _ = as_int16(row["identity_hv"])
+        if row["structure_hv"] is None:
+            null_structure_count += 1
         else:
-            _ = as_int16(row["e3_structure_hv"])
+            _ = as_int16(row["structure_hv"])
         if row["is_laureate"]:
             laureate_count += 1
-            assert row["e1_text_emb"] is not None
-            _ = as_int16(row["e2_property_hv"])
+            assert row["text_emb"] is not None
+            _ = as_int16(row["property_hv"])
         else:
-            assert row["e1_text_emb"] is None
-            assert row["e2_property_hv"] is None
+            assert row["text_emb"] is None
+            assert row["property_hv"] is None
     assert laureate_count == 726
-    assert null_e3_count == 73
+    assert null_structure_count == 73
 
 
 def check_queries(scholars, engine, ids: dict[str, int]) -> None:
     """Verify Part 1 lens rankings, CSR degree stats, and Part 2 Q1-Q3 parity."""
     # Part 1: Three-lens check on Bohr and Cypher verification of Born & Sommerfeld.
     bohr_lenses = compare_three_lenses(scholars, ids["bohr"])
-    assert bohr_lenses["e1_text_emb"][0]["name"] == "Max Planck"
-    assert bohr_lenses["e2_property_hv"][0]["name"] == "Aage N. Bohr"
-    assert bohr_lenses["e3_structure_dot"][0]["name"] == "Max Born"
-    assert bohr_lenses["e3_structure_cos"][0]["name"] == "Max Born"
+    assert bohr_lenses["text_emb"][0]["name"] == "Max Planck"
+    assert bohr_lenses["property_hv"][0]["name"] == "Aage N. Bohr"
+    assert bohr_lenses["structure_dot"][0]["name"] == "Max Born"
+    assert bohr_lenses["structure_cos"][0]["name"] == "Max Born"
 
     bohr_born = shared_neighbourhood(engine, ids["bohr"], ids["born"])
     assert bohr_born["direct_relationships"] == 0
@@ -140,10 +140,10 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
     assert bohr_sommerfeld["direct_relationships"] == 0
     assert {"Werner Heisenberg", "Wolfgang Pauli"}.issubset(set(bohr_sommerfeld["shared_mentees"]))
 
-    # Confirm LanceDB skips NULL e2_property_hv rows for non-laureates cleanly.
-    bohr_e2 = fetch_int16_vectors(scholars, [ids["bohr"]], "e2_property_hv")[ids["bohr"]]
+    # Confirm LanceDB skips NULL property_hv rows for non-laureates cleanly.
+    bohr_prop = fetch_int16_vectors(scholars, [ids["bohr"]], "property_hv")[ids["bohr"]]
     non_laureate_hits = search_dot(
-        scholars, bohr_e2, "e2_property_hv", limit=5, where="is_laureate = false"
+        scholars, bohr_prop, "property_hv", limit=5, where="is_laureate = false"
     )
     assert non_laureate_hits == []
 

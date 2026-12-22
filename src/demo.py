@@ -122,44 +122,46 @@ def matching_identities(
     limit=SHORTLIST_LIMIT,
     where=None,
 ):
-    """Unbind target: return Scholar rows whose s0_identity_hv dot score clears threshold."""
-    hits = search_dot(scholars, query_int16, "s0_identity_hv", limit=limit, where=where)
+    """Unbind target: return Scholar rows whose identity_hv dot score clears threshold."""
+    hits = search_dot(scholars, query_int16, "identity_hv", limit=limit, where=where)
     return [hit for hit in hits if hit["score"] > threshold]
 
 
 def compare_three_lenses(scholars, scholar_id: int, *, limit=TOP_K) -> dict:
-    """Compare nearest neighbours of one scholar across e1, e2, and e3."""
-    cols = ["id", "name", "e1_text_emb", "e2_property_hv", "e3_structure_hv"]
+    """Compare nearest neighbours of one scholar across text_emb, property_hv, and structure_hv."""
+    cols = ["id", "name", "text_emb", "property_hv", "structure_hv"]
     row = scholars.search().where(f"id = {scholar_id}").select(cols).limit(1).to_list()[0]
     exclude_self = f"id != {scholar_id}"
 
-    # Cosine views mirror DataProbe's "Nearest by cosine" panel; e3 also reports exact dot/D.
+    # Cosine views mirror DataProbe's "Nearest by cosine" panel; structure_hv also reports dot/D.
     return {
         "anchor": row["name"],
-        "e1_text_emb": search_cosine(
-            scholars, row["e1_text_emb"], "e1_text_emb", limit=limit, where=exclude_self
+        "text_emb": search_cosine(
+            scholars, row["text_emb"], "text_emb", limit=limit, where=exclude_self
         ),
-        "e2_property_hv": search_cosine(
-            scholars, row["e2_property_hv"], "e2_property_hv", limit=limit, where=exclude_self
+        "property_hv": search_cosine(
+            scholars, row["property_hv"], "property_hv", limit=limit, where=exclude_self
         ),
-        "e3_structure_dot": search_dot(
+        "structure_dot": search_dot(
             scholars,
-            as_int16(row["e3_structure_hv"]),
-            "e3_structure_hv",
+            as_int16(row["structure_hv"]),
+            "structure_hv",
             limit=limit,
             where=exclude_self,
         ),
-        "e3_structure_cos": search_cosine(
-            scholars, row["e3_structure_hv"], "e3_structure_hv", limit=limit, where=exclude_self
+        "structure_cos": search_cosine(
+            scholars, row["structure_hv"], "structure_hv", limit=limit, where=exclude_self
         ),
     }
 
 
 def run_q1_unbinding(scholars, rutherford_id: int) -> list[str]:
-    """Q1: Recover Rutherford's laureate mentees via 1-hop unbinding on e3_structure_hv."""
-    rutherford_e3 = fetch_int16_vectors(scholars, [rutherford_id], "e3_structure_hv")[rutherford_id]
+    """Q1: Recover Rutherford's laureate mentees via 1-hop unbinding on structure_hv."""
+    rutherford_struct = fetch_int16_vectors(scholars, [rutherford_id], "structure_hv")[
+        rutherford_id
+    ]
     # Bipolar roles are self-inverse (MENTEE ⊗ MENTEE = 1), so binding again unbinds mentees.
-    query = torchhd.bind(MENTEE, rutherford_e3)
+    query = torchhd.bind(MENTEE, rutherford_struct)
     hits = matching_identities(scholars, query, where="is_laureate = true")
     return sorted(hit["name"] for hit in hits)
 
@@ -173,12 +175,12 @@ def expand_frontier_batched(
     capacity: int = BUNDLE_CAPACITY,
     where=None,
 ) -> tuple[dict[int, str], int]:
-    """Expand one hop via capacity-budgeted frontier batching on e3_structure_hv.
+    """Expand one hop via capacity-budgeted frontier batching on structure_hv.
 
     Groups frontier nodes into bundles whose combined relationship count stays within `capacity`,
     keeping crosstalk below MATCH_THRESHOLD while reducing the number of LanceDB scans.
     """
-    vectors = fetch_int16_vectors(scholars, frontier_ids, "e3_structure_hv")
+    vectors = fetch_int16_vectors(scholars, frontier_ids, "structure_hv")
     batches: list[list[object]] = []
     current_batch: list[object] = []
     current_terms = 0
@@ -206,11 +208,11 @@ def run_q2_conflicting_clues_to_three_hop(
 ) -> dict:
     """Q2: Recover anchor from conflicting clues, diagnose bad clue, and expand 3 hops.
 
-    Step 1: Bundle 3 true + 1 misattributed mentorship clue in e3_structure_hv space and decompose
+    Step 1: Bundle 3 true + 1 misattributed mentorship clue in structure_hv space and decompose
             per-clue additive dot scores to pinpoint the bogus clue.
     Step 2: Verify the 3 real anchor relationships in lance-csr Cypher.
     Step 3: Traverse 3 hops from the recovered anchor to Physics Nobel laureates via both
-            lance-csr (fast CSR path) and capacity-budgeted e3 unbinding (algebraic fidelity).
+            lance-csr (fast CSR path) and capacity-budgeted structure_hv unbinding.
     """
     clue_spec = [
         ("mentor Thomson", "mentor", ids["thomson"]),
@@ -218,21 +220,21 @@ def run_q2_conflicting_clues_to_three_hop(
         ("mentee Heisenberg", "mentee", ids["heisenberg"]),
         ("mentee Chadwick", "mentee", ids["second_mentee"]),
     ]
-    identities = fetch_int16_vectors(scholars, [cid for _, _, cid in clue_spec], "s0_identity_hv")
+    identities = fetch_int16_vectors(scholars, [cid for _, _, cid in clue_spec], "identity_hv")
     clues = [
         (label, torchhd.bind(MENTOR if direction == "mentor" else MENTEE, identities[cid]))
         for label, direction, cid in clue_spec
     ]
 
     query = bundle_all(vec for _, vec in clues)
-    top_hits = search_dot(scholars, query, "e3_structure_hv", limit=limit)
+    top_hits = search_dot(scholars, query, "structure_hv", limit=limit)
     top_ids = [h["id"] for h in top_hits]
     id_filter = "id IN (" + ", ".join(str(i) for i in top_ids) + ")"
 
     # Because dot product distributes over bundling, per-clue scores sum to the total score.
     clue_scores: dict[str, dict[int, float]] = {}
     for label, vec in clues:
-        rows = search_dot(scholars, vec, "e3_structure_hv", limit=limit, where=id_filter)
+        rows = search_dot(scholars, vec, "structure_hv", limit=limit, where=id_filter)
         clue_scores[label] = {row["id"]: row["score"] for row in rows}
 
     candidates = [
@@ -492,15 +494,15 @@ def run_q3_supernode_chunking(
     chunk_size: int = SUPERNODE_CHUNK_SIZE,
     threshold: float = MATCH_THRESHOLD,
 ) -> dict:
-    """Q3: Real Nobel supernode (USA, deg=384) — unchunked vs fixed-capacity structural chunks.
+    """Q3: Real Nobel supernode (USA, deg=384) - unchunked vs fixed-capacity structural chunks.
 
-    Reads stored Scholar.s0_identity_hv rows without mutating nobel_network/, writing temporary
+    Reads stored Scholar.identity_hv rows without mutating nobel_network/, writing temporary
     unchunked and chunked Country tables into a scratch LanceDB directory so every search runs
     through LanceDB's exact dot-product scan.
     """
     country_members, id_to_name = _affiliation_country_members(scholars)
     all_laureate_ids = sorted({uid for uids in country_members.values() for uid in uids})
-    identities = fetch_int16_vectors(scholars, all_laureate_ids, "s0_identity_hv")
+    identities = fetch_int16_vectors(scholars, all_laureate_ids, "identity_hv")
     target_ids = country_members[target_country]
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -557,10 +559,10 @@ def print_report(scholars, engine, ids: dict[str, int]) -> None:
     for key in ("bohr", "aage_bohr", "born", "heisenberg"):
         comp = compare_three_lenses(scholars, ids[key])
         print(f"\nAnchor: {comp['anchor']}")
-        print(f"  e1_text_emb     (cos, text) : {_fmt_hits(comp['e1_text_emb'], 'cosine')}")
-        print(f"  e2_property_hv  (cos, prop) : {_fmt_hits(comp['e2_property_hv'], 'cosine')}")
-        print(f"  e3_structure_hv (cos, 3D)   : {_fmt_hits(comp['e3_structure_cos'], 'cosine')}")
-        print(f"  e3_structure_hv (dot/D)     : {_fmt_hits(comp['e3_structure_dot'], 'score')}")
+        print(f"  text_emb     (cos, text) : {_fmt_hits(comp['text_emb'], 'cosine')}")
+        print(f"  property_hv  (cos, prop) : {_fmt_hits(comp['property_hv'], 'cosine')}")
+        print(f"  structure_hv (cos, 3D)   : {_fmt_hits(comp['structure_cos'], 'cosine')}")
+        print(f"  structure_hv (dot/D)     : {_fmt_hits(comp['structure_dot'], 'score')}")
 
     bohr_born = shared_neighbourhood(engine, ids["bohr"], ids["born"])
     bohr_sommerfeld = shared_neighbourhood(engine, ids["bohr"], ids["sommerfeld"])
@@ -638,7 +640,7 @@ def print_report(scholars, engine, ids: dict[str, int]) -> None:
     )
     print(f"    {', '.join(csr_3['laureates'])}")
     print(
-        f"  3-hop algebraic fidelity check via batched e3 unbinding (cap={BUNDLE_CAPACITY}): "
+        f"  3-hop algebraic fidelity check via batched structure_hv unbinding (cap={BUNDLE_CAPACITY}): "
         f"{len(hdc_3['laureates'])}/{len(csr_3['laureates'])} exact match "
         f"in {hdc_3['total_scans']} scans {hdc_3['scans_per_hop']} "
         f"(vs {hdc_3['unbatched_scans']} unbatched per-node scans)"
