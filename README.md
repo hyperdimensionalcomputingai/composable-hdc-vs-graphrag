@@ -1,12 +1,12 @@
 # Multi-Lens Hypervector + GraphRAG
 
-Many GraphRAG pipelines rely on two tools (sometimes even different databases) for similarity search via text embeddings to find starting nodes, and graph traversal to follow relationships. In this repo, we look at how adding specific hyperdimensional computing (HDC) representations directly onto the same underlying node tables (stored in Lance format) can enhance retrieval and perform tasks that GraphRAG isn't great at. Comparing all these representations on one dataset shows where each approach shines and how they reinforce one another.
+Many GraphRAG pipelines rely on two tools (sometimes even different databases) for similarity search via text embeddings to find starting nodes, and graph traversal to follow relationships. In this repo, we look at how adding hyperdimensional computing (HDC) representations directly onto the same underlying node tables (stored in Lance format) complements explicit Cypher traversal and handles retrieval tasks where Naive GraphRAG breaks.
 
 This repository demonstrates all of these as **lenses over one single copy of your data** stored in [Lance](https://lance.org/) format. The stack includes:
 
 - [TorchHD](https://torchhd.readthedocs.io/) (`int16` MAP algebra)
 - [LanceDB](https://lancedb.com/) (exact dot-product and cosine search with no index required)
-- [lance-csr](https://lance-csr.hdclabs.ai/) (in-process openCypher traversal)
+- [lance-csr](https://lance-csr.hdclabs.ai/) (in-process openCypher traversal and CSR degree inspection)
 - [DataProbe](https://dataprobe.hdclabs.ai/) (interactive 3D hyperspace + graph exploration)
 
 We demonstrate the idea over a [curated mentorship network of Nobel laureates](data/) containing **3,447 scholars** (**726 Nobel laureates** with rich structured metadata + prize motivations, and **2,721 non-laureates** whose source records contain only their name) and **5,566 directed `MENTORED` relationships**, centred on this early quantum and nuclear physics cluster:
@@ -15,12 +15,12 @@ We demonstrate the idea over a [curated mentorship network of Nobel laureates](d
   <img src="assets/mentorship-subgraph.jpg" alt="Ground-truth mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 directed MENTORED arrows" width="560" />
 </p>
 
-## Three lenses (+ identity key) over one `Scholar` table
+## Part 1: Three lenses (+ identity key) over one `Scholar` table
 
 We compare three searchable lenses over the same records, backed by a paired identity hypervector column for algebraic unbinding:
 
 - **Text embedding (`e1_text_emb`):** Dense 768-dimensional Nomic vector over concatenated biographical text (without the scholar's name, since exact names are resolved via scalar metadata filtering). Captures broad topical similarity, though individual fields blend into one opaque vector.
-- **Property hypervector (`e2_property_hv`):** 4,096-dimensional `int16` MAP hypervector built by binding explicit attribute roles to their values and bundling them with a Rademacher-projected embedding of the prize motivation. Supports composable attribute and semantic search without writing SQL filters.
+- **Property hypervector (`e2_property_hv`):** 4,096-dimensional `int16` MAP hypervector built by binding explicit attribute roles to their values and bundling them with a Rademacher-projected embedding of the prize motivation.
 - **Identity hypervector (`s0_identity_hv`):** Independent random bipolar signature, one per scholar, that is mutually near-orthogonal across all 3,447 rows. Paired with structural hypervectors, it acts as an algebraic lookup key so unbinding a neighbourhood recovers exact scholar rows at query time.
 - **Structural hypervector (`e3_structure_hv`):** Bundled directed neighbourhood built by binding each connected neighbour's identity hypervector to a `MENTOR` or `MENTEE` role. Surfaces structurally similar scholars with no direct relationship between them, unbinds exact neighbours, and survives partial or conflicting relational clues.
 
@@ -66,18 +66,16 @@ S_{\mathrm{Bohr}} ={}&
 
 Non-laureates (2,721 of 3,447 rows) carry no birthplace, affiliation, or prize motivation in the source dataset, so `e1_text_emb` and `e2_property_hv` store Arrow `NULL` for those rows (and `e3_structure_hv` stores `NULL` for the 73 isolated scholars with zero relationships). Both LanceDB vector search and DataProbe's 3D Embeddings viewer natively skip `NULL` rows, keeping the 726 laureates spread cleanly across the 3D canvas instead of squishing them against a single stacked placeholder point. In `e3_structure_hv`, connected non-laureates such as **Arnold Sommerfeld** and **Viktor Weisskopf** still have rich representations purely from their `MENTORED` relationships.
 
-## Five retrieval patterns: Naive GraphRAG vs. Property-HV vs. Structural HDC
+## Part 2: Structural hypervectors + `lance-csr` over one Lance store
 
-Running [src/demo.py](src/demo.py) prints the full three-lens neighbour comparison (Part 1) followed by five retrieval patterns (Part 2), executing every vector search directly inside LanceDB without loading an $N \times D$ matrix into TorchHD:
+Running [src/demo.py](src/demo.py) prints the Part 1 three-lens neighbour comparison and discovery-trail verification, followed by a CSR degree check and three focused retrieval demonstrations executing every vector search directly inside LanceDB:
 
-| Query | Pattern | Naive GraphRAG (`e1_text_emb` + Cypher) | Property-HV (`e2_property_hv`) | Structural HDC (`e3` + `s0`) |
-|---|---|---|---|---|
-| **Q1. 1-hop + filter** | Entity $\to$ 1-hop traversal (Rutherford's laureate mentees) | 12 laureates via Cypher | n/a | Exact same 12 laureates via $S_{\mathrm{Rutherford}} \otimes r_{\mathrm{mentee}}$ on `s0_identity_hv` |
-| **Q2. 2-hop composition** | Multi-hop + scalar filters (Denmark-born $\to$ mentee $\to$ Physics laureate) | 15 Physics laureates via 2-hop Cypher | n/a | Exact same 15 Physics laureates via 2-hop unbinding |
-| **Q3. Danish atomic physicists + relationships** | Associative-first $\to$ Graph-later | `e1`: Niels Bohr (`0.78`), Aage Bohr (`0.75`), Robert Hofstadter (`0.75`, USA); tight `0.04` top-5 spread | **Niels Bohr (`2.52`), Aage Bohr (`2.47`)** cleanly `+0.9` ahead of #3 (`1.57`, Poland), then Cypher reveals `Niels Bohr -> Aage N. Bohr` | n/a |
-| **Q4a. Rutherford mentees by topic** | Graph-first $\to$ Associative-later | Cypher finds 12 mentees | Ranks those 12 via `r_motivation` query: **Niels Bohr #1 (`0.611`)**, Cockcroft (`0.521`), Walton (`0.513`) | n/a |
-| **Q4b. Structural twins** | Implicit topology $\to$ Graph verification | Needs an explicit shared-neighbour Cypher pattern | Misses Max Born and non-laureates | **Max Born #1 (`7.15`)**, **Arnold Sommerfeld #2 (`4.58`, non-laureate)** for Bohr; **Wolfgang Pauli #1 (`5.32`)** for Heisenberg; verified in Cypher |
-| **Q5. Conflicting clues** | 3 true + 1 spurious mentorship clue (Chadwick) | **0 rows** (strict 4-relationship `MATCH` collapses) | n/a | **Niels Bohr #1 (`2.93`: `+0.93`, `+1.10`, `+0.87`, `+0.03`)**, `+0.97` ahead of #2; Cypher catches the wrong clue |
+| Demo | Pattern | Naive GraphRAG (`lance-csr` Cypher only) | Structural HDC (`e3` + `s0`) + `lance-csr` |
+|---|---|---|---|
+| **CSR degree check** | Inspect `in_indptr` / `out_indptr` before encoding | `max = 33` (Justus von Liebich: 3 in, 30 out), `median = 3`, `p99 = 13` | Confirms `MENTORED` fits comfortably inside one 4,096-d hypervector per scholar |
+| **Q1. 1-hop unbinding** | Fidelity proof (Rutherford's laureate mentees) | 12 laureates via 1-hop Cypher | Exact same 12 laureates via $S_{\mathrm{Rutherford}} \otimes r_{\mathrm{mentee}}$ on `s0_identity_hv` |
+| **Q2. Conflicting clues $\to$ 3-hop** | 3 true + 1 spurious anchor clue (Chadwick) $\to$ 3-hop Physics descendants | **0 rows** at Step 0 (strict 4-relationship `MATCH` stalls before traversal begins) | `e3` recovers **Niels Bohr #1 (`2.93`)**, additive attribution flags **`mentee Chadwick (+0.03)`**, Cypher verifies 3/4 clues, and 3-hop expansion finds all **21 Physics laureates** (via `lance-csr`, and verified **21/21** via capacity-budgeted `e3` unbinding in 11 scans vs. 85 per-node) |
+| **Q3. Supernode chunking** | Real Nobel supernode `USA` (`deg = 384`) unchunked vs. fixed-capacity chunks ($B = 32$) | Unchunked `USA`: `363/384` TP, **162 FP**, 21 missed; unchunked clues drift to `2.45` | Chunked `USA` (12 chunks of $B = 32$): **`384/384` exact, 0 FP, 0 missed**; thresholded chunk `SUM` ($> 0.5$) recovers **`3.02`** (exact 3/4) with zero noise leakage |
 
 ## Run it locally
 
@@ -96,11 +94,11 @@ The first build downloads the quantized Nomic model (`nomic-ai/nomic-embed-text-
 <summary>Code tour: what each file does</summary>
 
 - [src/util.py](src/util.py): Shared paths, FastEmbed configuration, and `lance-csr` `GraphConfig`.
-- [src/hdc.py](src/hdc.py): Deterministic `int16` MAP role/token/identity generators, fixed seeded Rademacher projection, property (`e2`) and structural (`e3`) encoders, and streaming `float16` PyArrow serialization with lossless round-trip checks.
+- [src/hdc.py](src/hdc.py): Deterministic `int16` MAP role/token/identity generators, fixed seeded Rademacher projection, property (`e2`), structural (`e3`), and fixed-capacity structural chunk encoders, plus streaming `float16` PyArrow serialization with lossless round-trip checks.
 - [src/build.py](src/build.py): Reads `data/scholars.json` and `data/mentorship_edges.json`, writes `Scholar` and `MENTORED` Lance tables, streams `e1_text_emb` and `e2_property_hv`, exports directed CSR arrays via `lance-csr`, and streams `s0_identity_hv` and `e3_structure_hv` back onto `Scholar`.
-- [src/graph.py](src/graph.py): Exact scalar name resolution (`Scholar.name`) and Cypher queries for Q1 to Q5 and DataProbe trail verification.
-- [src/demo.py](src/demo.py): Prints the Part 1 three-lens neighbour comparison and the Part 2 Q1 to Q5 comparison, fetching only anchor rows and running all searches directly in LanceDB.
-- [src/check.py](src/check.py): Verifies directional unbinding, isolated nodes, exact `int16` $\leftrightarrow$ `float16` round-trip across all 3,447 rows, three-lens rankings, Q1 to Q5 parity, and Q5 additive score decomposition.
+- [src/graph.py](src/graph.py): Exact scalar name resolution (`Scholar.name`), CSR degree inspection (`in_indptr` / `out_indptr`), anchor clue verification, and Cypher queries for Part 1 discovery verification and Part 2 Q1 and Q2.
+- [src/demo.py](src/demo.py): Prints the Part 1 three-lens comparison and Part 2 CSR degree check, Q1 (1-hop unbinding), Q2 (conflicting clues + additive attribution $\to$ 3-hop Physics laureates), and Q3 (real Nobel `USA` supernode unchunked vs. fixed-capacity structural chunks in LanceDB).
+- [src/check.py](src/check.py): Verifies encoding invariants, exact `int16` $\leftrightarrow$ `float16` round-trip across all 3,447 rows, Part 1 lens rankings, Q1 to Q3 parity, and an adversarial `deg = 1,000` supernode vs. 20 zero-match `deg = 1,500` distractor hub check.
 
 </details>
 

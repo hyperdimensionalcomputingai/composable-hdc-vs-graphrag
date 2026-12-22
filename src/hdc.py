@@ -73,6 +73,7 @@ def identity_hv(csr_pos: int) -> torch.Tensor:
 # Shared role hypervectors used by property and structural encoders.
 MENTOR = role_hv("mentor")
 MENTEE = role_hv("mentee")
+AFFILIATED_SCHOLAR = role_hv("affiliated_scholar")
 ROLE_CATEGORY = role_hv("category")
 ROLE_BIRTH_COUNTRY = role_hv("birth_country")
 ROLE_BIRTH_CITY = role_hv("birth_city")
@@ -170,6 +171,25 @@ def encode_structure_row(mentors: list[int], mentees: list[int]) -> torch.Tensor
     return acc
 
 
+def encode_structure_chunks(
+    role_identities: list[tuple[torch.Tensor, torch.Tensor]], *, chunk_size: int = 32
+) -> list[torch.Tensor]:
+    """Partition (role_hv, identity_hv) pairs into fixed-capacity int16 MAP chunks.
+
+    Low-degree nodes fit into a single chunk; supernodes split across ceil(degree / chunk_size)
+    fixed-capacity chunks so unbinding and thresholded clue aggregation stay free of crosstalk.
+    """
+    if chunk_size <= 0:
+        raise ValueError(f"chunk_size must be positive, got {chunk_size}.")
+    chunks: list[torch.Tensor] = []
+    for start in range(0, len(role_identities), chunk_size):
+        acc = torch.zeros(DIM, dtype=torch.int16)
+        for role, ident in role_identities[start : start + chunk_size]:
+            acc = torchhd.bundle(acc, torchhd.bind(role, ident))
+        chunks.append(acc)
+    return chunks
+
+
 def validate_exact_float16(vec: torch.Tensor) -> None:
     """Assert that every int16 coordinate round-trips bit-for-bit through float16."""
     max_abs = int(vec.abs().max().item()) if vec.numel() else 0
@@ -184,7 +204,7 @@ class Float16ColumnBuilder:
     """Stream nullable int16 hypervectors into a PyArrow FixedSizeList<float16>[DIM] column.
 
     Converts in ARROW_BATCH_SIZE chunks so we never materialize an N x D PyTorch tensor,
-    while preserving Arrow NULLs for rows without metadata or edges and checking that every
+    while preserving Arrow NULLs for rows without metadata or relationships and checking that every
     non-null coordinate fits losslessly inside float16.
     """
 
