@@ -5,6 +5,7 @@ Working with connected data usually forces a split between two systems: a vector
 Everything runs locally with open-source tools:
 
 - [TorchHD](https://torchhd.readthedocs.io/) for hypervector binding ($\otimes$) and bundling ($\oplus$)
+- [Lance](https://lance.org) as the columnar storage format: one place to store embeddings, graphs, strucured and multimodal data
 - [LanceDB](https://lancedb.com/) for exact dot-product and cosine similarity search over Lance tables
 - [lance-csr](https://lance-csr.hdclabs.ai/) for fast in-process openCypher graph traversal over the same tables
 - [DataProbe](https://dataprobe.hdclabs.ai/) for interactive 3D hyperspace and graph exploration
@@ -20,24 +21,24 @@ uv run python src/demo.py    # Run the Part 1 and Part 2 walkthroughs
 uv run python src/check.py   # Run the automated verification suite
 ```
 
-The first build downloads the quantized local Nomic embedding model (`nomic-ai/nomic-embed-text-v1.5-Q`) into `.fastembed_cache/` and writes the single-copy Lance store to `nobel_network/`.
+The first script `build.py` downloads a quantized local Nomic text embedding model (`nomic-ai/nomic-embed-text-v1.5-Q`) into `.fastembed_cache/` and writes the single-copy Lance store to a local directory named `nobel_network/`.
 
 ## The dataset: Nobel laureate mentorship network
 
-To make the ideas concrete, we use a [curated mentorship network of Nobel laureates](data/) containing **3,447 scholars** connected by **5,566 directed `MENTORED` relationships**:
+To make these ideas concrete, we use a [curated mentorship network of Nobel laureates](data/) containing **3,447 scholars** connected by **5,566 directed `MENTORED` relationships**:
 
 - **726 Nobel laureates** with rich biographical metadata (prize category, birthplace, institutional affiliation, and prize motivation).
 - **2,721 non-laureates** whose source records carry only a name (79% of the network).
 
-This metadata gap is what makes this dataset such a useful testbed: any retrieval method that relies solely on text embeddings goes blind on nearly four-fifths of the graph.
+This metadata gap is what makes this dataset such a useful testbed: any retrieval method that relies solely on text embeddings goes blind on majority of the graph (becaues non-laureates are metadata-sparse).
 
 <p align="center">
   <img src="assets/mentorship-subgraph.jpg" alt="Ground-truth mentorship subgraph showing J.J. Thomson, Ernest Rutherford, Hans Geiger, Niels Bohr, Max Born, James Chadwick, Werner Heisenberg, and Wolfgang Pauli connected by 11 directed MENTORED arrows" width="560" />
 </p>
 
-## Part 1: Three lenses over one `Scholar` table
+## Part 1: Three lenses over one connected dataset
 
-"Similar" is not a single fixed concept. Depending on what you encode, the exact same scholar (**Niels Bohr**) lands next to completely different people. Here we store three searchable lenses directly on `Scholar.lance`, alongside a companion `identity_hv` column used to construct and unbind `structure_hv`:
+Stating that two entities are "similar" is subject to the lens through which you view it. Depending on what you choose to encode, the exact same scholar (**Niels Bohr**) may be found to be similar to completely different other scholars in the network. We explore several searchable lenses directly on the `Scholar` Lance table. We define three types of hypervectors stored alongside text embeddings of the scholars' biographical fields as follows:
 
 | Column | Type | What it encodes | Nearest to Niels Bohr |
 | --- | --- | --- | --- |
@@ -46,11 +47,21 @@ This metadata gap is what makes this dataset such a useful testbed: any retrieva
 | `structure_hv` | `float16[4096]` | Directed mentorship neighbourhood: incoming mentors $\oplus$ outgoing mentees (`NULL` only for 73 isolated scholars) | **Max Born** #1 (`7.15` dot/D, `0.303` cos) and non-laureate **Arnold Sommerfeld** (`4.58` dot/D), despite zero direct relationship to Bohr |
 | `identity_hv` *(key)* | `float16[4096]` | Random bipolar handle $I_u \in \lbrace -1, +1 \rbrace^{4096}$ per scholar | Uniform near-orthogonal noise sphere; algebraic handle paired with `structure_hv` |
 
+### Explore visually in DataProbe
+
+Open `nobel_network/` directly in [DataProbe](https://dataprobe.hdclabs.ai/) ([source](https://github.com/hyperdimensionalcomputingai/DataProbe)):
+
+1. Map `Scholar.id` as the node key and `MENTORED.mentor_id` $\to$ `MENTORED.mentee_id` as the directed relationship.
+2. In the **Embeddings** 3D view, switch through `text_emb` (topic clusters), `property_hv` (factorized attribute lattice), `identity_hv` (uniform noise sphere), and `structure_hv` (radiating mentorship filaments with non-laureates woven right beside laureates).
+3. Select **Niels Bohr**, watch his nearest neighbours flip from **Max Planck** (`text_emb`) to **Aage N. Bohr** (`property_hv`) to **Max Born** and **Arnold Sommerfeld** (`structure_hv`), then click into the graph view to verify their shared mentees.
+
 ### How the hypervectors are built
 
-Both `property_hv` and `structure_hv` use the same two MAP (**Multiply-Add-Permute**) operations over 4,096-dimensional bipolar hypervectors: element-wise multiplication for **binding** ($\otimes$) and element-wise addition for **bundling** ($\oplus$).
+Both the property and structural hypervectors use the same MAP (**Multiply-Add-Permute**) algebra operations that we're familiar with, over 4,096-dimensional bipolar hypervectors. We perform element-wise multiplication for **binding** ($\otimes$) and element-wise addition for **bundling** ($\oplus$).
 
-For a laureate's `property_hv`, we bind five structured attributes to fixed role hypervectors and bundle them with a Rademacher-projected embedding of the prize motivation ($R \in \lbrace -1, +1 \rbrace^{768 \times 4096}$):
+A property hypervector is created to capture the relevant properties at the entity-level. To create a laureate's `property_hv`, we bind five structured attributes (category, birth country, birth city, affiliation, and affiliation country) to fixed role hypervectors.
+
+Only for freeform text fields, like the prize motivation explaining why the laureate won a Nobel Prize, do we first embed the text with Nomic ($e_{\mathrm{motivation}}$) and multiply it by a fixed random projection matrix ($R \in \lbrace -1, +1 \rbrace^{768 \times 4096}$) that projects the semantics of the text embedding up into 4,096-dimensional hyperspace before binding it to $r_{\mathrm{motivation}}$ and bundling all six pairs together:
 
 ```math
 \begin{aligned}
@@ -64,7 +75,26 @@ P_{\mathrm{Bohr}} ={}&
 \end{aligned}
 ```
 
-For a scholar's `structure_hv`, we bind each connected neighbour's orthogonal `identity_hv` to a directional role ($r_{\mathrm{mentor}}$ for incoming mentors, $r_{\mathrm{mentee}}$ for outgoing mentees) and bundle all pairs into one sum:
+#### From `identity_hv` to `structure_hv`
+
+Unlike `property_hv`, which relies on biographical metadata that only the 726 laureates have, a structural hypervector captures **graph topology**: the structure of each node's neighbourhood and their position in the network. If you've worked with graph machine learning, this is the HDC analogue to node embeddings.
+
+In a graph retrieval system, you look up a node's *adjacency list* to get the IDs of its neighbours. Because `MENTORED` relationships are directed, each scholar has two lists: one for the people who mentored them and one for the people they mentored. **Can we encode both lists in a single hypervector while preserving direction at query time?**
+
+We treat each relationship direction as a field in a record: the direction is the **role**, and the connected scholars in that list are its **fillers**. For **Niels Bohr**, the two roles look like this:
+
+| Role | Fillers |
+| --- | --- |
+| `mentor` (incoming) | J.J. Thomson, Ernest Rutherford, ... |
+| `mentee` (outgoing) | Werner Heisenberg, Wolfgang Pauli, ... |
+
+We use [lance-csr](https://github.com/hyperdimensionalcomputingai/lance-csr) to persist a CSR index. This gives us a convenient method called `export_graph()` that uses the two ID columns of the `MENTORED` table to assemble these incoming and outgoing neighbour lists into a convenient form that we can exploit while encoding the hypervectors.
+
+Bundling multiple neighbours into a single hypervector creates a decoding problem: once you add them together, how do you get individual scholars back out? In HDC, recovering clean items from a noisy bundled sum is called **cleanup**, and it works only if every scholar has a near-orthogonal reference hypervector to match against.
+
+We assign every scholar in the `Scholar` node table a deterministically seeded (via `blake2b`), randomly generated 4,096-dimensional bipolar **identity hypervector** (`identity_hv`), $I_u \in \lbrace -1, +1 \rbrace^{4096}$. Because random hypervectors in 4,096 dimensions have a dot product near zero, storing `identity_hv` lets us later recover each true neighbour cleanly from the bundled sum.
+
+To build a scholar's **structural hypervector** (`structure_hv`), [encode_structure_row](src/hdc.py) binds ($\otimes$) each connected neighbour's `identity_hv` to a random bipolar hypervector representing its direction ($r_{\mathrm{mentor}}$ for incoming mentors, $r_{\mathrm{mentee}}$ for outgoing mentees) and bundles ($\oplus$) all bound pairs together, keeping the integer sum in each position:
 
 ```math
 \begin{aligned}
@@ -77,19 +107,15 @@ S_{\mathrm{Bohr}} ={}&
 \end{aligned}
 ```
 
+Each bound pair still consists entirely of `-1` and `+1` entries, and bundling them folds the scholar's entire directed mentorship neighbourhood into one 4,096-dimensional hypervector.
+
 Non-laureates carry no biographical fields, so `text_emb` and `property_hv` store Arrow `NULL` for those 2,721 rows (and `structure_hv` stores `NULL` for 73 isolated scholars). Both LanceDB and DataProbe skip `NULL` rows natively, while connected non-laureates like **Arnold Sommerfeld** and **Viktor Weisskopf** come alive in `structure_hv` purely through their mentorship relationships.
 
-### Explore visually in DataProbe
-
-Open `nobel_network/` directly in [DataProbe](https://dataprobe.hdclabs.ai/) ([source](https://github.com/hyperdimensionalcomputingai/DataProbe)):
-
-1. Map `Scholar.id` as the node key and `MENTORED.mentor_id` $\to$ `MENTORED.mentee_id` as the directed relationship.
-2. In the **Embeddings** 3D view, switch through `text_emb` (topic clusters), `property_hv` (factorized attribute lattice), `identity_hv` (uniform noise sphere), and `structure_hv` (radiating mentorship filaments with non-laureates woven right beside laureates).
-3. Select **Niels Bohr**, watch his nearest neighbours flip from **Max Planck** (`text_emb`) to **Aage N. Bohr** (`property_hv`) to **Max Born** and **Arnold Sommerfeld** (`structure_hv`), then click into the graph view to verify their shared mentees.
+---
 
 ## Part 2: Querying graphs in hyperspace (`structure_hv` + `lance-csr`)
 
-Visualizing a network in 3D builds intuition, yet the real test is how structural hypervectors behave when you query them in code alongside an explicit graph engine. Running [src/demo.py](src/demo.py) pairs `structure_hv` (LanceDB) with `lance-csr` (openCypher over `MENTORED`) on the exact same Lance store to answer three practical GraphRAG questions.
+Part 1 above covered how to explore the Nobel laureate mentorship network in 3D to build intuition. However, the real test is how structural hypervectors behave when you query them in code alongside an explicit graph engine like `lance-csr`. Part focuses on this by running [src/demo.py](src/demo.py) over LanceDB to answer three practical GraphRAG questions.
 
 ### Q1. Can we reverse the encoding to recover exact neighbours?
 
@@ -127,7 +153,7 @@ m(q, u) =
 <summary>Code tour: what each file does</summary>
 
 - [src/util.py](src/util.py): Shared paths, FastEmbed configuration, and `lance-csr` `GraphConfig`.
-- [src/hdc.py](src/hdc.py): Deterministic MAP role, token, and identity generators, Rademacher projection, `property_hv`, `structure_hv`, and fixed-capacity chunk encoders, plus streaming `float16` serialization.
+- [src/hdc.py](src/hdc.py): Deterministic MAP role, token, and identity generators, random projection for freeform text, `property_hv`, `structure_hv`, and fixed-capacity chunk encoders, plus streaming `float16` serialization.
 - [src/build.py](src/build.py): Builds `Scholar` and `MENTORED` Lance tables and writes `text_emb`, `property_hv`, `identity_hv`, and `structure_hv` as `float16` columns.
 - [src/graph.py](src/graph.py): Scalar name resolution, CSR degree inspection, strict and soft-count Cypher baselines, anchor clue verification, and 3-hop traversal.
 - [src/demo.py](src/demo.py): Prints Part 1 (three-lens comparison) and Part 2 (Q1 1-hop unbinding, Q2 conflicting clues $\to$ 3-hop descendants, and Q3 real `USA` supernode chunking).
