@@ -7,13 +7,32 @@ WHERE r.id = $rutherford AND x.is_laureate = true
 RETURN x.id AS id, x.name AS mentee ORDER BY mentee
 """
 
-# Q2 (Step 0 baseline): Strict 4-relationship anchor pattern (collapses to 0 rows on 1 bad clue).
+# Q2 (Step 0 baseline A): Strict 4-relationship conjunctive MATCH (collapses to 0 rows on 1 bad clue).
 Q2_STRICT_CONFLICTING_CLUES = """
 MATCH (t:Scholar)-[:MENTORED]->(x:Scholar)<-[:MENTORED]-(r:Scholar),
       (h:Scholar)<-[:MENTORED]-(x)-[:MENTORED]->(c:Scholar)
 WHERE t.id = $thomson AND r.id = $rutherford
   AND h.id = $heisenberg AND c.id = $second_mentee
 RETURN x.name AS candidate
+"""
+
+# Q2 (Step 0 baseline B): Hand-written Cypher soft-counting query over the same 4 clues.
+# Proves Cypher *can* handle a conflicting clue when you write explicit OPTIONAL MATCH counting.
+Q2_SOFT_COUNT_CLUES = """
+MATCH (x:Scholar)
+OPTIONAL MATCH (t:Scholar)-[:MENTORED]->(x) WHERE t.id = $thomson
+OPTIONAL MATCH (r:Scholar)-[:MENTORED]->(x) WHERE r.id = $rutherford
+OPTIONAL MATCH (x)-[:MENTORED]->(h:Scholar) WHERE h.id = $heisenberg
+OPTIONAL MATCH (x)-[:MENTORED]->(c:Scholar) WHERE c.id = $second_mentee
+WITH x.name AS candidate,
+     (CASE WHEN t IS NOT NULL THEN 1 ELSE 0 END) +
+     (CASE WHEN r IS NOT NULL THEN 1 ELSE 0 END) +
+     (CASE WHEN h IS NOT NULL THEN 1 ELSE 0 END) +
+     (CASE WHEN c IS NOT NULL THEN 1 ELSE 0 END) AS matches
+WHERE matches > 0
+RETURN candidate, matches
+ORDER BY matches DESC, candidate ASC
+LIMIT 5
 """
 
 # Q2 (Step 3 fast path): 3-hop Physics laureate descendants from a resolved anchor scholar.
@@ -165,10 +184,18 @@ def three_hop_physics_from(engine, anchor_id: int) -> dict:
 
 
 def run_naive_graphrag(engine, ids: dict[str, int]) -> dict:
-    """Run the baseline Cypher traversals for Q1 and Q2's strict conflicting-clue anchor."""
+    """Run baseline Cypher queries: Q1, Q2 strict MATCH, and Q2 hand-written soft-count."""
+    soft_rows = engine.execute(Q2_SOFT_COUNT_CLUES, ids)
+    soft_counts = [
+        {"name": name, "matches": matches}
+        for name, matches in zip(
+            soft_rows["candidate"].to_pylist(), soft_rows["matches"].to_pylist(), strict=True
+        )
+    ]
     return {
         "Q1": engine.execute(Q1_RUTHERFORD_LAUREATES, ids)["mentee"].to_pylist(),
         "Q2_strict_anchor": engine.execute(Q2_STRICT_CONFLICTING_CLUES, ids)[
             "candidate"
         ].to_pylist(),
+        "Q2_soft_count": soft_counts,
     }

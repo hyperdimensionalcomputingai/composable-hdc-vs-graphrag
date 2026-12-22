@@ -347,7 +347,13 @@ def _create_country_tables(
 
 
 def _eval_supernode_unbinding(
-    scholars, unchunked_tbl, chunked_tbl, target_country: str, true_ids: set[int], threshold: float
+    scholars,
+    unchunked_tbl,
+    chunked_tbl,
+    target_country: str,
+    true_ids: set[int],
+    chunk_size: int,
+    threshold: float,
 ) -> dict:
     """Q3a: Unbind all laureates of target_country (unchunked vs chunked) against Scholar."""
     escaped = target_country.replace("'", "''")
@@ -372,10 +378,12 @@ def _eval_supernode_unbinding(
         .limit(chunked_tbl.count_rows())
         .to_list()
     )
+    # Keep the LanceDB hit cap safely above chunk_size so large chunks (e.g. B=100) never truncate.
+    chunk_limit = max(SHORTLIST_LIMIT, 2 * chunk_size)
     pred_chunked: set[int] = set()
     for row in chunk_rows:
         q_chunk = torchhd.bind(AFFILIATED_SCHOLAR, as_int16(row["structure_hv"]))
-        for hit in matching_identities(scholars, q_chunk, threshold=threshold):
+        for hit in matching_identities(scholars, q_chunk, threshold=threshold, limit=chunk_limit):
             pred_chunked.add(hit["id"])
 
     return {
@@ -402,7 +410,13 @@ def _eval_supernode_clues(
     target_country: str,
     threshold: float,
 ) -> dict:
-    """Q3b: Score 3 true + 1 non-target clues against unchunked vs thresholded chunk SUM."""
+    """Q3b: Score 3 true + 1 non-target clues: unchunked bundled vs per-clue thresholded MaxSim.
+
+    Each (role, neighbour) pair lives in at most one chunk of a node. Scoring one clue at a time
+    and taking the max chunk score per node (thresholded at `threshold`) keeps per-chunk noise at
+    sqrt(B / D) regardless of clue count Q, prevents false positives from summing across large
+    hubs, and yields per-clue attribution for free.
+    """
     target_ids = country_members[target_country]
     target_set = set(target_ids)
     # Pick 3 true clues spread across distinct chunks + 1 deterministic non-target laureate.
@@ -411,12 +425,14 @@ def _eval_supernode_clues(
     bogus_clue_id = next(uid for uid in sorted(identities) if uid not in target_set)
     bogus_countries = sorted(c for c, uids in country_members.items() if bogus_clue_id in uids)
 
-    clue_query = bundle_all(
-        torchhd.bind(AFFILIATED_SCHOLAR, identities[uid]) for uid in (*true_clue_ids, bogus_clue_id)
-    )
+    clue_items = [
+        (id_to_name[uid], torchhd.bind(AFFILIATED_SCHOLAR, identities[uid]))
+        for uid in (*true_clue_ids, bogus_clue_id)
+    ]
+    bundled_query = bundle_all(vec for _, vec in clue_items)
 
     u_hits = (
-        unchunked_tbl.search(clue_query.half().tolist(), vector_column_name="structure_hv")
+        unchunked_tbl.search(bundled_query.half().tolist(), vector_column_name="structure_hv")
         .distance_type("dot")
         .select(["country", "degree", "_distance"])
         .limit(unchunked_tbl.count_rows())
@@ -427,23 +443,37 @@ def _eval_supernode_clues(
         for h in u_hits
     ]
 
-    # Thresholded aggregation: only chunks clearing `threshold` contribute to each country's sum,
-    # preventing noise from non-matching chunks from accumulating as sqrt(num_chunks).
-    c_hits = (
-        chunked_tbl.search(clue_query.half().tolist(), vector_column_name="structure_hv")
-        .distance_type("dot")
-        .select(["country", "chunk_id", "_distance"])
-        .limit(chunked_tbl.count_rows())
-        .to_list()
-    )
-    thresh_totals: dict[str, float] = defaultdict(float)
-    for h in c_hits:
-        score = dot_score(h["_distance"])
-        if score > threshold:
-            thresh_totals[h["country"]] += score
+    # Per-clue thresholded MaxSim over structural hypervector chunks:
+    #   score(u) = sum_{q in clues} (max_{c in chunks(u)} dot(q, c)/D if > threshold else 0)
+    per_country_clues: dict[str, dict[str, float]] = defaultdict(dict)
+    for label, clue_vec in clue_items:
+        c_hits = (
+            chunked_tbl.search(clue_vec.half().tolist(), vector_column_name="structure_hv")
+            .distance_type("dot")
+            .select(["country", "chunk_id", "_distance"])
+            .limit(chunked_tbl.count_rows())
+            .to_list()
+        )
+        best_by_country: dict[str, float] = {}
+        for h in c_hits:
+            sc = dot_score(h["_distance"])
+            country = h["country"]
+            if country not in best_by_country or sc > best_by_country[country]:
+                best_by_country[country] = sc
+        for country, best_sc in best_by_country.items():
+            if best_sc > threshold:
+                per_country_clues[country][label] = best_sc
+
     chunked_ranking = [
-        {"country": country, "degree": len(country_members[country]), "score": score}
-        for country, score in sorted(thresh_totals.items(), key=lambda item: -item[1])
+        {
+            "country": country,
+            "degree": len(country_members[country]),
+            "contributions": {label: contrib.get(label, 0.0) for label, _ in clue_items},
+            "score": sum(contrib.values()),
+        }
+        for country, contrib in sorted(
+            per_country_clues.items(), key=lambda item: -sum(item[1].values())
+        )
     ]
 
     return {
@@ -451,7 +481,7 @@ def _eval_supernode_clues(
         "bogus_clue_name": id_to_name[bogus_clue_id],
         "bogus_clue_countries": bogus_countries,
         "unchunked_top": unchunked_ranking[:TOP_K],
-        "chunked_thresholded": chunked_ranking,
+        "chunked_maxsim": chunked_ranking,
     }
 
 
@@ -479,7 +509,13 @@ def run_q3_supernode_chunking(
             tmp_db, country_members, identities, chunk_size
         )
         unbinding = _eval_supernode_unbinding(
-            scholars, unchunked_tbl, chunked_tbl, target_country, set(target_ids), threshold
+            scholars,
+            unchunked_tbl,
+            chunked_tbl,
+            target_country,
+            set(target_ids),
+            chunk_size,
+            threshold,
         )
         clues = _eval_supernode_clues(
             unchunked_tbl,
@@ -505,7 +541,7 @@ def run_q3_supernode_chunking(
         "bogus_clue_name": clues["bogus_clue_name"],
         "bogus_clue_countries": clues["bogus_clue_countries"],
         "clues_unchunked_top": clues["unchunked_top"],
-        "clues_chunked_thresholded": clues["chunked_thresholded"],
+        "clues_chunked_maxsim": clues["chunked_maxsim"],
     }
 
 
@@ -574,6 +610,8 @@ def print_report(scholars, engine, ids: dict[str, int]) -> None:
         f"  Naive GraphRAG (strict 4-relationship MATCH): "
         f"{naive['Q2_strict_anchor'] or 'No match (0 rows; 3-hop pipeline stalls at Step 0)'}"
     )
+    soft_fmt = ", ".join(f"{r['name']} ({r['matches']}/4)" for r in naive["Q2_soft_count"])
+    print(f"  Cypher soft-count baseline (OPTIONAL MATCH) : {soft_fmt}")
     labels = list(q2["candidates"][0]["contributions"])
     header = (
         f"  {'Rank':<5} {'Scholar':<22} "
@@ -625,15 +663,15 @@ def print_report(scholars, engine, ids: dict[str, int]) -> None:
         f"TP={c_ub['tp']}/{q3['degree']}, FP={c_ub['fp']}, FN={c_ub['fn']}"
     )
     u_fmt = ", ".join(f"{h['country']} ({h['score']:.2f})" for h in q3["clues_unchunked_top"])
-    c_fmt = ", ".join(f"{h['country']} ({h['score']:.2f})" for h in q3["clues_chunked_thresholded"])
+    c_fmt = ", ".join(f"{h['country']} ({h['score']:.2f})" for h in q3["clues_chunked_maxsim"])
     bogus_origin = "/".join(q3["bogus_clue_countries"])
     print(
         f"  Q3b Conflicting clues across {q3['total_countries']} countries "
         f"({q3['total_chunks']} total chunks):\n"
         f"    Clues: {', '.join(q3['true_clue_names'])} ({q3['country']}) "
         f"+ {q3['bogus_clue_name']} ({bogus_origin})\n"
-        f"    Unchunked top-5               : {u_fmt}\n"
-        f"    Chunked thresholded SUM (>0.5): {c_fmt} (0.00 for all other countries)"
+        f"    Unchunked bundled top-5           : {u_fmt}\n"
+        f"    Per-clue thresholded MaxSim (>0.5): {c_fmt} (0.00 for all other countries)"
     )
 
 

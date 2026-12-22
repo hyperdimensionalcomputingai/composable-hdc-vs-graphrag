@@ -29,7 +29,6 @@ from hdc import (
     MENTEE,
     MENTOR,
     as_int16,
-    bundle_all,
     encode_structure_chunks,
     encode_structure_row,
     identity_hv,
@@ -44,10 +43,9 @@ ADDITIVE_SCORE_TOLERANCE = 1e-3
 # Adversarial synthetic supernode stress-test parameters (matched to Nobel's 3,447-node universe).
 SYNTHETIC_NODES = 3447
 SYNTHETIC_TARGET_DEG = 1000
-SYNTHETIC_DISTRACTOR_DEG = 1500
-NUM_DISTRACTOR_HUBS = 20
-# For Q=4 bundled clues at B=32, per-chunk noise std is sqrt(4*32/4096) ~= 0.177 (~3.4 sigma at 0.6).
-BUNDLED_CLUE_THRESHOLD = 0.6
+# 10,000 fixed-capacity chunks of B=32 relationships equals a degree-320,000 zero-match hub.
+ZERO_MATCH_HUB_CHUNKS = 10_000
+ZERO_MATCH_BATCH_SIZE = 100
 
 
 def check_encoding_invariants(scholars) -> None:
@@ -163,9 +161,19 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
     assert len(naive["Q1"]) == 12
     assert q1_hdc == naive["Q1"], f"Q1 mismatch: {q1_hdc} != {naive['Q1']}"
 
-    # Q2: Strict Cypher stalls on Chadwick clue; structural HDC recovers Bohr, flags Chadwick,
-    # verifies 3/4 real relationships in Cypher, and matches 3-hop Physics laureates (21/21).
+    # Q2: Strict Cypher stalls on Chadwick; hand-written soft-count Cypher returns Bohr (3)
+    # and four runners-up (2); structural HDC matches that ranking, flags Chadwick, verifies
+    # 3/4 real relationships in Cypher, and matches 3-hop Physics laureates (21/21).
     assert naive["Q2_strict_anchor"] == []
+    assert naive["Q2_soft_count"][0] == {"name": "Niels Bohr", "matches": 3}
+    assert {r["name"] for r in naive["Q2_soft_count"][1:5]} == {
+        "Edward V. Appleton",
+        "Ernest Rutherford",
+        "Hans Geiger",
+        "Max Born",
+    }
+    assert all(r["matches"] == 2 for r in naive["Q2_soft_count"][1:5])
+
     corrected_ids = {**ids, "second_mentee": ids["pauli"]}
     corrected = engine.execute(Q2_STRICT_CONFLICTING_CLUES, corrected_ids)["candidate"].to_pylist()
     assert corrected == ["Niels Bohr"]
@@ -189,25 +197,32 @@ def check_queries(scholars, engine, ids: dict[str, int]) -> None:
     assert q2["hdc_3hop"]["laureates"] == q2["csr_3hop"]["laureates"]
     assert q2["hdc_3hop"]["total_scans"] < q2["hdc_3hop"]["unbatched_scans"]
 
-    # Q3: Real Nobel USA supernode (deg=384) — unchunked loses fidelity, chunked B=32 is exact.
+    # Q3: Real Nobel USA supernode (deg=384, N=3,447, D=4096, B=32) — unchunked loses fidelity,
+    # chunked B=32 recovers 384/384 with 0 FP, and per-clue MaxSim isolates USA + bogus country.
     q3 = run_q3_supernode_chunking(scholars)
     assert q3["degree"] == 384
     assert q3["num_chunks"] == 12
     assert q3["unbinding_unchunked"]["fp"] > 100
     assert q3["unbinding_unchunked"]["fn"] > 10
     assert q3["unbinding_chunked"] == {"tp": 384, "fp": 0, "fn": 0}
-    assert q3["clues_chunked_thresholded"][0]["country"] == "USA"
-    assert q3["clues_chunked_thresholded"][0]["score"] > 2.8
+    assert q3["clues_chunked_maxsim"][0]["country"] == "USA"
+    assert q3["clues_chunked_maxsim"][0]["score"] > 2.8
     # Only USA (3 clues) and the country owning the 1 non-USA clue should clear threshold 0.5.
     expected_nonzero = {"USA", *q3["bogus_clue_countries"]}
-    actual_nonzero = {row["country"] for row in q3["clues_chunked_thresholded"]}
+    actual_nonzero = {row["country"] for row in q3["clues_chunked_maxsim"]}
     assert actual_nonzero == expected_nonzero, (
         f"Noise leaked to zero-match countries: {actual_nonzero - expected_nonzero}"
     )
 
+    # Regression guard: chunk_size=100 exceeds SHORTLIST_LIMIT=80 and must not truncate USA (384).
+    q3_large_chunk = run_q3_supernode_chunking(scholars, chunk_size=100)
+    assert q3_large_chunk["num_chunks"] == 4
+    assert q3_large_chunk["unbinding_chunked"]["tp"] == 384
+    assert q3_large_chunk["unbinding_chunked"]["fn"] == 0
+
 
 def check_adversarial_supernode_chunking() -> None:
-    """Verify fixed-capacity chunking scales to deg=1,000 hubs vs 20 zero-match deg=1,500 hubs."""
+    """Verify chunked unbinding at deg=1,000 and per-clue MaxSim against a 10,000-chunk zero hub."""
     ident_mat = torch.stack([identity_hv(i) for i in range(SYNTHETIC_NODES)]).to(torch.float32)
 
     gen = torch.Generator().manual_seed(42)
@@ -215,7 +230,7 @@ def check_adversarial_supernode_chunking() -> None:
     target_ids = perm[:SYNTHETIC_TARGET_DEG]
     target_set = set(target_ids)
 
-    # 1. Exact unbinding at deg=1,000 with fixed chunk size B=32 (sigma ~= 0.088 at Q=1).
+    # 1. Exact unbinding at deg=1,000 (N=3,447, D=4096, B=32 -> sigma ~= 0.088 at Q=1).
     target_pairs = [(AFFILIATED_SCHOLAR, identity_hv(uid)) for uid in target_ids]
     target_chunks = encode_structure_chunks(target_pairs, chunk_size=SUPERNODE_CHUNK_SIZE)
     recovered: set[int] = set()
@@ -225,49 +240,43 @@ def check_adversarial_supernode_chunking() -> None:
         recovered.update(torch.where(scores > MATCH_THRESHOLD)[0].tolist())
     assert recovered == target_set, f"deg=1000 chunked unbinding mismatch: {len(recovered)}/1000"
 
-    # 2. Thresholded aggregation on 4 clues (3 true + 1 bogus) vs 20 zero-match deg=1,500 hubs.
+    # 2. Per-clue thresholded MaxSim: 3-of-4 target (deg=1,000) vs 10,000-chunk zero-match hub
+    # (equivalent to degree 320,000 with zero matching clues).
     true_clues = [target_ids[0], target_ids[333], target_ids[666]]
     bogus_clue = perm[SYNTHETIC_TARGET_DEG]
-    # Disjoint pool excludes both target_ids and bogus_clue so every distractor has strictly 0/4.
+    # Disjoint pool excludes both target_ids and bogus_clue so the giant hub has strictly 0/4.
     disjoint_pool = perm[SYNTHETIC_TARGET_DEG + 1 :]
-    per_clue_vecs = [
-        torchhd.bind(AFFILIATED_SCHOLAR, identity_hv(uid)).to(torch.float32)
-        for uid in (*true_clues, bogus_clue)
-    ]
-    clue_query = bundle_all(
-        torchhd.bind(AFFILIATED_SCHOLAR, identity_hv(uid)) for uid in (*true_clues, bogus_clue)
-    ).to(torch.float32)
+    clue_mat = torch.stack(
+        [
+            torchhd.bind(AFFILIATED_SCHOLAR, identity_hv(uid)).to(torch.float32)
+            for uid in (*true_clues, bogus_clue)
+        ]
+    )  # shape (4, DIM)
 
     target_mat = torch.stack(target_chunks).to(torch.float32)
-    t_scores = (target_mat @ clue_query) / DIM
-    target_total = float(t_scores[t_scores > BUNDLED_CLUE_THRESHOLD].sum().item())
-    # 3 matching clues across distinct chunks sum near 3.0 (allow +/- 0.4 crosstalk slack).
-    assert 2.6 < target_total < 3.4, f"Unexpected chunked target score: {target_total}"
+    target_per_clue_max = ((target_mat @ clue_mat.T) / DIM).max(dim=0).values
+    target_score = float(target_per_clue_max[target_per_clue_max > MATCH_THRESHOLD].sum().item())
+    # 3 matching clues contribute ~1.0 each; the 1 bogus clue falls below 0.5 and drops to 0.
+    assert 2.7 < target_score < 3.3, f"Unexpected target MaxSim score: {target_score:.2f}"
 
-    max_bundled_distractor = 0.0
-    per_clue_fp_chunks = 0
-    for k in range(NUM_DISTRACTOR_HUBS):
-        gk = torch.Generator().manual_seed(200 + k)
-        idx = torch.randperm(len(disjoint_pool), generator=gk)[:SYNTHETIC_DISTRACTOR_DEG].tolist()
-        hub_pairs = [(AFFILIATED_SCHOLAR, identity_hv(disjoint_pool[j])) for j in idx]
-        hub_mat = torch.stack(
-            encode_structure_chunks(hub_pairs, chunk_size=SUPERNODE_CHUNK_SIZE)
-        ).to(torch.float32)
-        hub_scores = (hub_mat @ clue_query) / DIM
-        max_bundled_distractor = max(
-            max_bundled_distractor,
-            float(hub_scores[hub_scores > BUNDLED_CLUE_THRESHOLD].sum().item()),
+    # Stream 10,000 zero-match chunks in small batches to keep memory flat while testing exact B=32.
+    disjoint_bound = ident_mat[disjoint_pool] * AFFILIATED_SCHOLAR.to(torch.float32)
+    hub_max_per_clue = torch.full((4,), float("-inf"))
+    hub_gen = torch.Generator().manual_seed(2026)
+    for _ in range(ZERO_MATCH_HUB_CHUNKS // ZERO_MATCH_BATCH_SIZE):
+        idx = torch.randint(
+            0, len(disjoint_pool), (ZERO_MATCH_BATCH_SIZE, SUPERNODE_CHUNK_SIZE), generator=hub_gen
         )
-        # Per-clue scoring (Q=1) drops chunk noise to sqrt(B/D) ~= 0.088 (~5.7 sigma at tau=0.5).
-        for cvec in per_clue_vecs:
-            c_scores = (hub_mat @ cvec) / DIM
-            per_clue_fp_chunks += int((c_scores > MATCH_THRESHOLD).sum().item())
+        batch_chunks = disjoint_bound[idx].sum(dim=1)  # shape (BATCH, DIM)
+        batch_max = ((batch_chunks @ clue_mat.T) / DIM).max(dim=0).values
+        hub_max_per_clue = torch.maximum(hub_max_per_clue, batch_max)
 
-    assert max_bundled_distractor < 1.0, (
-        f"Bundled distractor score too high: {max_bundled_distractor:.2f} vs target {target_total:.2f}"
+    zero_hub_score = float(hub_max_per_clue[hub_max_per_clue > MATCH_THRESHOLD].sum().item())
+    assert zero_hub_score < target_score, (
+        f"10,000-chunk zero-match hub ({zero_hub_score:.2f}) beat true 3/4 target ({target_score:.2f})"
     )
-    assert per_clue_fp_chunks == 0, (
-        f"Expected 0 per-clue false-positive distractor chunks at tau=0.5, got {per_clue_fp_chunks}"
+    assert zero_hub_score == 0.0, (
+        f"Expected 0.0 on 10,000-chunk zero-match hub under per-clue MaxSim, got {zero_hub_score:.2f}"
     )
 
 
