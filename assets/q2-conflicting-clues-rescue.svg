@@ -1,0 +1,202 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 960 500"
+  width="960"
+  height="500"
+  role="img"
+  aria-labelledby="title desc"
+>
+  <title id="title">Q2: Rescuing a 3-hop GraphRAG query from conflicting clues over one Lance store</title>
+  <desc
+    id="desc"
+  >Top banner shows four mentorship clues with one misattributed relationship to James Chadwick. Upper muted track shows strict Cypher MATCH returning zero rows and stalling at Step 0. Lower burnt-orange track shows Lens 1 (structure_hv in LanceDB) ranking Niels Bohr first at 2.93 and flagging Chadwick at +0.03 via additive attribution, then passing Bohr's ID to Lens 2 (lance-csr Cypher) to verify 3 of 4 clues and expand 3 hops through metadata-free non-laureates to all 21 Physics Nobel laureates.</desc>
+  <defs>
+    <marker
+      id="arr-o"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="7"
+      markerHeight="7"
+      orient="auto-start-reverse"
+    >
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#CD6F3E" />
+    </marker>
+    <marker
+      id="arr-g"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="7"
+      markerHeight="7"
+      orient="auto-start-reverse"
+    >
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#8D8A96" />
+    </marker>
+    <marker
+      id="arr-d"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6"
+      markerHeight="6"
+      orient="auto-start-reverse"
+    >
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2E2C36" />
+    </marker>
+    <style>
+      .bg { fill: #FAF9F6; }
+      .card { fill: #FFFFFF; stroke: #DFDBD2; stroke-width: 1.5; }
+      .card-muted { fill: #F5F3EE; stroke: #DFDBD2; stroke-width: 1.4; }
+      .card-accent { fill: #FDF4EE; stroke: #CD6F3E; stroke-width: 1.8; }
+      .inner-card { fill: #FFFFFF; stroke: #E8C0A8; stroke-width: 1.3; }
+      .clue-ok { fill: #FFFFFF; stroke: #2E2C36; stroke-width: 1.4; }
+      .clue-bad { fill: #FDF4EE; stroke: #CD6F3E; stroke-width: 1.6; stroke-dasharray: 5 3; }
+      .badge-fail { fill: #E9E6DE; stroke: #BDB8AC; stroke-width: 1.2; }
+      .badge-win { fill: #CD6F3E; }
+      .badge-soft { fill: #FDF4EE; stroke: #E8C0A8; stroke-width: 1.2; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 700; fill: #15141A; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 500; fill: #5A5864; }
+      .sec { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; fill: #5A5864; }
+      .sec-o { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; fill: #A45128; }
+      .lbl { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 600; fill: #15141A; }
+      .lbl-o { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 700; fill: #A45128; }
+      .lbl-w { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 700; fill: #FFFFFF; text-anchor: middle; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 600; fill: #15141A; }
+      .mono-o { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 700; fill: #A45128; }
+      .mono-m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #5A5864; }
+      .bar-ok { fill: #2E2C36; }
+      .bar-bad { fill: #CD6F3E; }
+      .node-l { fill: #F2F0EA; stroke: #2E2C36; stroke-width: 1.3; }
+      .node-nl { fill: #FDF4EE; stroke: #CD6F3E; stroke-width: 1.4; stroke-dasharray: 4 3; }
+      .node-win { fill: #CD6F3E; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="500" rx="14" />
+
+  <!-- Title -->
+  <text class="title" x="28" y="34">Q2: Rescuing a 3-hop query when one mentorship clue is wrong</text>
+  <text class="sub" x="28" y="53">Goal: find 3-hop Physics Nobel descendants of an unknown scholar given 3 real clues and 1 spurious clue (Chadwick)</text>
+
+  <!-- TOP INPUT STRIP: 4 Clues -->
+  <g transform="translate(28, 68)">
+    <rect class="card" x="0" y="0" width="904" height="58" rx="10" />
+    <text class="sec" x="16" y="22">INPUT CLUES</text>
+    <text class="sub" x="16" y="42">1 clue is wrong (unknown at query time)</text>
+
+    <rect class="clue-ok" x="268" y="13" width="144" height="32" rx="8" />
+    <text class="mono" x="340" y="33" text-anchor="middle">mentor Thomson</text>
+
+    <rect class="clue-ok" x="424" y="13" width="154" height="32" rx="8" />
+    <text class="mono" x="501" y="33" text-anchor="middle">mentor Rutherford</text>
+
+    <rect class="clue-ok" x="590" y="13" width="154" height="32" rx="8" />
+    <text class="mono" x="667" y="33" text-anchor="middle">mentee Heisenberg</text>
+
+    <rect class="clue-bad" x="756" y="13" width="134" height="32" rx="8" />
+    <text class="mono-o" x="823" y="33" text-anchor="middle">mentee Chadwick?</text>
+  </g>
+
+  <!-- TRACK A: Naive GraphRAG fails -->
+  <g transform="translate(28, 142)">
+    <rect class="card-muted" x="0" y="0" width="904" height="68" rx="10" />
+    <text class="sec" x="18" y="24">NAIVE GRAPHRAG (STRICT 4-RELATIONSHIP CYPHER MATCH)</text>
+    <text class="sub" x="18" y="48">Requires all 4 relationships to hold simultaneously; one wrong clue collapses the query.</text>
+
+    <line x1="538" y1="34" x2="574" y2="34" stroke="#8D8A96" stroke-width="2" marker-end="url(#arr-g)" />
+    <rect class="badge-fail" x="580" y="18" width="98" height="32" rx="8" />
+    <text class="lbl" x="629" y="39" text-anchor="middle">0 rows</text>
+
+    <line x1="684" y1="34" x2="718" y2="34" stroke="#8D8A96" stroke-width="2" marker-end="url(#arr-g)" />
+    <rect class="badge-fail" x="724" y="18" width="164" height="32" rx="8" />
+    <text class="sub" x="806" y="38" text-anchor="middle">3-hop stalls at Step 0</text>
+  </g>
+
+  <!-- TRACK B: Two-Lens Retrieval -->
+  <g transform="translate(28, 226)">
+    <rect class="card-accent" x="0" y="0" width="904" height="252" rx="12" />
+    <text class="sec-o" x="18" y="25">TWO-LENS RETRIEVAL OVER ONE LANCE STORE (STRUCTURE_HV + LANCE-CSR)</text>
+
+    <!-- Stage 1: Lens 1 (structure_hv in LanceDB) -->
+    <g transform="translate(18, 38)">
+      <rect class="inner-card" x="0" y="0" width="388" height="196" rx="10" />
+      <text class="sec-o" x="16" y="23">STEP 1 · LENS 1 (STRUCTURE_HV IN LANCEDB)</text>
+      <text class="lbl" x="16" y="45">Bundled 4-clue dot search ranks #1 Niels Bohr (2.93)</text>
+      <text class="sub" x="16" y="61">#2 Appleton (1.96) · matches Cypher soft-count order</text>
+
+      <!-- Per-clue additive attribution bars -->
+      <text class="mono-m" x="16" y="88">mentor Thomson</text>
+      <rect class="bar-ok" x="150" y="77" width="112" height="13" rx="3" />
+      <text class="mono" x="270" y="88">+0.93</text>
+
+      <text class="mono-m" x="16" y="112">mentor Rutherford</text>
+      <rect class="bar-ok" x="150" y="101" width="132" height="13" rx="3" />
+      <text class="mono" x="290" y="112">+1.10</text>
+
+      <text class="mono-m" x="16" y="136">mentee Heisenberg</text>
+      <rect class="bar-ok" x="150" y="125" width="104" height="13" rx="3" />
+      <text class="mono" x="262" y="136">+0.87</text>
+
+      <text class="mono-o" x="16" y="160">mentee Chadwick</text>
+      <rect class="bar-bad" x="150" y="149" width="6" height="13" rx="2" />
+      <text class="mono-o" x="164" y="160">+0.03  spurious clue flagged</text>
+
+      <line x1="16" y1="173" x2="372" y2="173" stroke="#ECE9E2" stroke-width="1" />
+      <text class="sub" x="16" y="188">Per-clue dot scores sum cleanly to 2.93 (automatic attribution)</text>
+    </g>
+
+    <!-- Handoff arrow -->
+    <line x1="410" y1="136" x2="468" y2="136" stroke="#CD6F3E" stroke-width="2.4" marker-end="url(#arr-o)" />
+    <rect class="badge-soft" x="412" y="102" width="56" height="22" rx="6" />
+    <text class="mono-o" x="440" y="117" text-anchor="middle">id=Bohr</text>
+
+    <!-- Stage 2: Lens 2 (lance-csr Cypher) -->
+    <g transform="translate(476, 38)">
+      <rect class="inner-card" x="0" y="0" width="410" height="196" rx="10" />
+      <text class="sec-o" x="16" y="23">STEP 2 · LENS 2 (LANCE-CSR OVER MENTORED)</text>
+      <text class="lbl" x="16" y="45">Verify 3/4 real clues, then expand 3 hops in microseconds</text>
+
+      <!-- Path 1 -->
+      <g transform="translate(14, 62)">
+        <rect class="node-l" x="0" y="0" width="52" height="28" rx="6" />
+        <text class="mono" x="26" y="18" text-anchor="middle" font-size="10.5">Bohr</text>
+        <line x1="52" y1="14" x2="66" y2="14" stroke="#2E2C36" stroke-width="1.5" marker-end="url(#arr-d)" />
+
+        <rect class="node-l" x="68" y="0" width="84" height="28" rx="6" />
+        <text class="mono" x="110" y="18" text-anchor="middle" font-size="10.5">Heisenberg</text>
+        <line x1="152" y1="14" x2="166" y2="14" stroke="#2E2C36" stroke-width="1.5" marker-end="url(#arr-d)" />
+
+        <rect class="node-nl" x="168" y="0" width="104" height="28" rx="6" />
+        <text class="mono-o" x="220" y="18" text-anchor="middle" font-size="10.5">Weisskopf*</text>
+        <line x1="272" y1="14" x2="286" y2="14" stroke="#CD6F3E" stroke-width="1.5" marker-end="url(#arr-o)" />
+
+        <rect class="node-win" x="288" y="0" width="92" height="28" rx="6" />
+        <text class="lbl-w" x="334" y="18" font-size="11">Gell-Mann</text>
+      </g>
+
+      <!-- Path 2 -->
+      <g transform="translate(14, 100)">
+        <rect class="node-l" x="0" y="0" width="52" height="28" rx="6" />
+        <text class="mono" x="26" y="18" text-anchor="middle" font-size="10.5">Bohr</text>
+        <line x1="52" y1="14" x2="66" y2="14" stroke="#2E2C36" stroke-width="1.5" marker-end="url(#arr-d)" />
+
+        <rect class="node-l" x="68" y="0" width="84" height="28" rx="6" />
+        <text class="mono" x="110" y="18" text-anchor="middle" font-size="10.5">Pauli</text>
+        <line x1="152" y1="14" x2="166" y2="14" stroke="#2E2C36" stroke-width="1.5" marker-end="url(#arr-d)" />
+
+        <rect class="node-nl" x="168" y="0" width="104" height="28" rx="6" />
+        <text class="mono-o" x="220" y="18" text-anchor="middle" font-size="10.5">Oppenheimer*</text>
+        <line x1="272" y1="14" x2="286" y2="14" stroke="#CD6F3E" stroke-width="1.5" marker-end="url(#arr-o)" />
+
+        <rect class="node-win" x="288" y="0" width="92" height="28" rx="6" />
+        <text class="lbl-w" x="334" y="18" font-size="11">Schwinger</text>
+      </g>
+
+      <!-- Result summary pill -->
+      <rect class="badge-soft" x="16" y="142" width="378" height="40" rx="8" />
+      <text class="lbl-o" x="28" y="159">Result: 21 Physics Nobel laureates across 25 paths</text>
+      <text class="sub" x="28" y="175">19 of 25 paths cross metadata-free non-laureates (*)</text>
+    </g>
+  </g>
+</svg>

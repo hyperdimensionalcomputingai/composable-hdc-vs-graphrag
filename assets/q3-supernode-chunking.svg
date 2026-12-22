@@ -1,0 +1,216 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 960 510"
+  width="960"
+  height="510"
+  role="img"
+  aria-labelledby="title desc"
+>
+  <title id="title">Q3: Supernode resilience via fixed-capacity structural hypervector chunks and per-clue MaxSim</title>
+  <desc
+    id="desc"
+  >Left panel shows an unchunked 4,096-d structural hypervector crammed with all 384 USA-affiliated Nobel laureates, causing crosstalk that produces 162 false positives on unbinding and drifts a 3-of-4 clue score down to 2.45. Right panel splits USA into 12 fixed-capacity chunks of 32 relationships each. Scoring each clue individually and taking the maximum matching chunk above 0.50 (per-clue thresholded MaxSim) recovers 384 of 384 laureates with zero false positives and scores USA at 3.12 (0.93 + 1.15 + 1.03 + 0.00).</desc>
+  <defs>
+    <marker
+      id="arr-o"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#CD6F3E" />
+    </marker>
+    <marker
+      id="arr-g"
+      viewBox="0 0 10 10"
+      refX="8.5"
+      refY="5"
+      markerWidth="6.5"
+      markerHeight="6.5"
+      orient="auto-start-reverse"
+    >
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#8D8A96" />
+    </marker>
+    <style>
+      .bg { fill: #FAF9F6; }
+      .card { fill: #FFFFFF; stroke: #DFDBD2; stroke-width: 1.5; }
+      .card-accent { fill: #FDF4EE; stroke: #CD6F3E; stroke-width: 1.8; }
+      .sub-card { fill: #F5F3EE; stroke: #DFDBD2; stroke-width: 1.2; }
+      .sub-card-w { fill: #FFFFFF; stroke: #E8C0A8; stroke-width: 1.3; }
+      .chunk-idle { fill: #F2F0EA; stroke: #DFDBD2; stroke-width: 1; }
+      .chunk-hit { fill: #CD6F3E; stroke: #A45128; stroke-width: 1.2; }
+      .clue-box { fill: #FFFFFF; stroke: #2E2C36; stroke-width: 1.3; }
+      .clue-miss { fill: #F5F3EE; stroke: #8D8A96; stroke-width: 1.3; stroke-dasharray: 4 3; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 700; fill: #15141A; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 500; fill: #5A5864; }
+      .sec { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; fill: #5A5864; }
+      .sec-o { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; fill: #A45128; }
+      .lbl { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #15141A; }
+      .lbl-o { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 700; fill: #A45128; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 600; fill: #15141A; }
+      .mono-o { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; font-weight: 700; fill: #A45128; }
+      .mono-m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #5A5864; }
+      .mono-w { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 700; fill: #FFFFFF; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="510" rx="14" />
+
+  <!-- Header -->
+  <text class="title" x="28" y="34">Q3: Taming a supernode (real Nobel USA, degree 384) with RAG-style chunking</text>
+  <text class="sub" x="28" y="53">Split high-degree nodes into fixed-capacity B = 32 chunks and score one clue at a time with thresholded MaxSim (N = 3,447, D = 4,096)</text>
+
+  <!-- LEFT PANEL: Unchunked USA fails -->
+  <g transform="translate(28, 72)">
+    <rect class="card" x="0" y="0" width="332" height="414" rx="12" />
+    <text class="sec" x="18" y="26">UNCHUNKED SUPERNODE (1 HYPERVECTOR)</text>
+    <text class="sub" x="18" y="45">All 384 laureates crammed into one 4,096-d bundle</text>
+
+    <!-- Overcrowded single hypervector block -->
+    <rect class="sub-card" x="18" y="62" width="296" height="126" rx="10" />
+    <text class="mono" x="32" y="84">S_USA (384 bound terms in 1 row)</text>
+    <text class="mono-m" x="32" y="103" font-size="10.5">Noise std = sqrt(384 / 4096) = 0.31</text>
+
+    <!-- Dense noisy bar visualization -->
+    <g transform="translate(32, 118)">
+      <rect x="0" y="0" width="268" height="32" rx="5" fill="#E6E2DA" stroke="#BDB8AC" stroke-width="1" />
+      <rect x="4" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="13" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="22" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="31" y="4" width="6" height="24" fill="#CD6F3E" opacity="0.55" />
+      <rect x="40" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="49" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="58" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="67" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="76" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="85" y="4" width="6" height="24" fill="#CD6F3E" opacity="0.55" />
+      <rect x="94" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="103" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="112" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="121" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="130" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="139" y="4" width="6" height="24" fill="#CD6F3E" opacity="0.55" />
+      <rect x="148" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="157" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="166" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="175" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="184" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="193" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="202" y="4" width="6" height="24" fill="#CD6F3E" opacity="0.55" />
+      <rect x="211" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="220" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="229" y="4" width="6" height="24" fill="#8D8A96" />
+      <rect x="238" y="4" width="6" height="24" fill="#5A5864" />
+      <rect x="247" y="4" width="6" height="24" fill="#2E2C36" />
+      <rect x="256" y="4" width="8" height="24" fill="#8D8A96" />
+    </g>
+    <text class="sub" x="166" y="172" text-anchor="middle">Signal and noise collide across the 0.50 cutoff</text>
+
+    <!-- Failure card 1: Unbinding -->
+    <rect class="sub-card" x="18" y="206" width="296" height="86" rx="9" />
+    <text class="sec" x="32" y="227">Q3A · UNBINDING USA (TAU = 0.50)</text>
+    <text class="lbl" x="32" y="250">363 / 384 recovered (21 missed)</text>
+    <text class="lbl-o" x="32" y="272">162 false positives leak above 0.50</text>
+
+    <!-- Failure card 2: Conflicting clues -->
+    <rect class="sub-card" x="18" y="306" width="296" height="90" rx="9" />
+    <text class="sec" x="32" y="327">Q3B · 4 BUNDLED CLUES (3 USA, 1 DE)</text>
+    <text class="lbl" x="32" y="350">USA drifts down to 2.45 (expected ~3.0)</text>
+    <text class="sub" x="32" y="372">Noise leaks onto Canada (0.18), France (0.14)</text>
+  </g>
+
+  <!-- RIGHT PANEL: Fixed-capacity chunks + per-clue thresholded MaxSim -->
+  <g transform="translate(380, 72)">
+    <rect class="card-accent" x="0" y="0" width="552" height="414" rx="12" />
+    <text class="sec-o" x="18" y="26">FIXED-CAPACITY CHUNKS (12 CHUNKS OF B = 32) + PER-CLUE MAXSIM</text>
+    <text class="sub" x="18" y="45">Check one clue at a time, keep only the single best chunk above 0.50, then sum</text>
+
+    <!-- Inner interactive visual showing 4 clues -> 12 chunks -> per-clue max -->
+    <rect class="sub-card-w" x="18" y="60" width="516" height="236" rx="10" />
+
+    <!-- Column headers inside diagram -->
+    <text class="sec" x="32" y="80">1. ONE CLUE AT A TIME</text>
+    <text class="sec-o" x="232" y="80">2. USA CHUNKS (B = 32)</text>
+    <text class="sec-o" x="412" y="80">3. MAX &gt; 0.50</text>
+
+    <!-- 4 Clue boxes on the left -->
+    <rect class="clue-box" x="32" y="94" width="150" height="32" rx="7" />
+    <text class="mono" x="107" y="114" text-anchor="middle">A. Michelson (USA)</text>
+
+    <rect class="clue-box" x="32" y="142" width="150" height="32" rx="7" />
+    <text class="mono" x="107" y="162" text-anchor="middle">J. Erlanger (USA)</text>
+
+    <rect class="clue-box" x="32" y="190" width="150" height="32" rx="7" />
+    <text class="mono" x="107" y="210" text-anchor="middle">J. B. Fenn (USA)</text>
+
+    <rect class="clue-miss" x="32" y="238" width="150" height="32" rx="7" />
+    <text class="mono-m" x="107" y="258" text-anchor="middle">W. Röntgen (DE)</text>
+
+    <!-- 12 Chunk bars in centre (x=232, width=136, y from 90 to 276) -->
+    <!-- Chunk 0 (HIT!) -->
+    <rect class="chunk-hit" x="232" y="92" width="136" height="20" rx="4" />
+    <text class="mono-w" x="300" y="106" text-anchor="middle">Chunk 0 · 32 terms</text>
+
+    <!-- Chunks 1..3 (idle compact bars) -->
+    <rect class="chunk-idle" x="232" y="116" width="136" height="10" rx="3" />
+    <rect class="chunk-idle" x="232" y="129" width="136" height="10" rx="3" />
+    <text class="mono-m" x="300" y="137" text-anchor="middle" font-size="9">Chunks 1 to 3</text>
+
+    <!-- Chunk 4 (HIT!) -->
+    <rect class="chunk-hit" x="232" y="144" width="136" height="20" rx="4" />
+    <text class="mono-w" x="300" y="158" text-anchor="middle">Chunk 4 · 32 terms</text>
+
+    <!-- Chunks 5..7 (idle) -->
+    <rect class="chunk-idle" x="232" y="168" width="136" height="10" rx="3" />
+    <rect class="chunk-idle" x="232" y="181" width="136" height="10" rx="3" />
+    <text class="mono-m" x="300" y="189" text-anchor="middle" font-size="9">Chunks 5 to 7</text>
+
+    <!-- Chunk 8 (HIT!) -->
+    <rect class="chunk-hit" x="232" y="196" width="136" height="20" rx="4" />
+    <text class="mono-w" x="300" y="210" text-anchor="middle">Chunk 8 · 32 terms</text>
+
+    <!-- Chunks 9..11 (idle) -->
+    <rect class="chunk-idle" x="232" y="220" width="136" height="14" rx="3" />
+    <text class="mono-m" x="300" y="231" text-anchor="middle" font-size="9">Chunks 9 to 11</text>
+
+    <!-- Miss zone label below chunks -->
+    <rect class="chunk-idle" x="232" y="242" width="136" height="24" rx="4" stroke-dasharray="4 3" />
+    <text class="mono-m" x="300" y="258" text-anchor="middle">max &lt; 0.50 (no hit)</text>
+
+    <!-- Connecting arrows from clues to chunks -->
+    <path d="M 182 110 L 226 102" stroke="#CD6F3E" stroke-width="2" fill="none" marker-end="url(#arr-o)" />
+    <path d="M 182 158 L 226 154" stroke="#CD6F3E" stroke-width="2" fill="none" marker-end="url(#arr-o)" />
+    <path d="M 182 206 L 226 206" stroke="#CD6F3E" stroke-width="2" fill="none" marker-end="url(#arr-o)" />
+    <path d="M 182 254 L 226 254" stroke="#8D8A96" stroke-width="1.8" stroke-dasharray="4 3" fill="none" marker-end="url(#arr-g)" />
+
+    <!-- Per-clue max scores on the right -->
+    <line x1="368" y1="102" x2="404" y2="102" stroke="#CD6F3E" stroke-width="1.8" marker-end="url(#arr-o)" />
+    <text class="mono-o" x="412" y="107">+0.93</text>
+
+    <line x1="368" y1="154" x2="404" y2="154" stroke="#CD6F3E" stroke-width="1.8" marker-end="url(#arr-o)" />
+    <text class="mono-o" x="412" y="159">+1.15</text>
+
+    <line x1="368" y1="206" x2="404" y2="206" stroke="#CD6F3E" stroke-width="1.8" marker-end="url(#arr-o)" />
+    <text class="mono-o" x="412" y="211">+1.03</text>
+
+    <line x1="368" y1="254" x2="404" y2="254" stroke="#8D8A96" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arr-g)" />
+    <text class="mono-m" x="412" y="259">+0.00</text>
+
+    <!-- Sum brace / total -->
+    <line x1="412" y1="270" x2="516" y2="270" stroke="#E8C0A8" stroke-width="1.2" />
+    <text class="lbl-o" x="412" y="287">USA = 3.12</text>
+
+    <!-- Bottom two result cards -->
+    <rect class="sub-card-w" x="18" y="310" width="250" height="86" rx="9" />
+    <text class="sec-o" x="32" y="331">Q3A · UNBINDING (12 CHUNKS)</text>
+    <text class="lbl-o" x="32" y="354">384 / 384 exact recovery</text>
+    <text class="sub" x="32" y="375">0 false positives · 0 missed (D/B = 128)</text>
+
+    <rect class="sub-card-w" x="284" y="310" width="250" height="86" rx="9" />
+    <text class="sec-o" x="298" y="331">Q3B · PER-CLUE MAXSIM (&gt; 0.50)</text>
+    <text class="lbl-o" x="298" y="354">USA 3.12 · Germany 0.98</text>
+    <text class="sub" x="298" y="375">0.00 across all 25 other countries</text>
+  </g>
+</svg>
