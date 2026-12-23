@@ -131,7 +131,60 @@ Given three real mentorship clues for Niels Bohr plus one misattributed clue (Ja
 
 ### Q3. How do structural hypervectors handle supernodes?
 
-Our `MENTORED` graph peaks at degree 33 (`Justus von Liebich`, median 3, p99 13), so to test a real hub we use institutional affiliation country **`USA` (384 laureates)**. Cramming all 384 into one hypervector yields `363/384` on unbinding with **162 false positives** and drifts a 3-of-4 clue score down to `2.45`. Just as RAG splits long PDFs into fixed-size chunks, splitting high-degree nodes into fixed-capacity $B = 32$ structural hypervector chunks (`USA` becomes 12 chunks; normal nodes stay 1 row) and scoring one clue at a time with **per-clue thresholded MaxSim** recovers **`384/384` with 0 false positives** and scores **`USA: 3.12`**, `Germany: 0.98`, and `0.00` on all 25 other countries ($N = 3{,}447$, $D = 4096$, $D / B = 128$):
+Some nodes in real graphs have hundreds or thousands of relationships. Can we encode such large neighbourhoods without losing the ability to recover their neighbours or match individual clues?
+
+Our `MENTORED` graph has a maximum degree of 33 (Justus von Liebich, median 3, p99 13). To test a real supernode, we derive a country-to-laureate affiliation graph from the Nobel data, represented in temporary tables. The **USA** is connected to 384 distinct laureates in this graph.
+
+#### Q3a. Given a supernode, can we recover all of its neighbours?
+
+Each relationship contributes a role-bound scholar identity hypervector to the structural representation of the country. Binding the affiliation role again cancels the role and exposes the bundled scholar identities. We can then search the `identity_hv` column to recover individual scholars.
+
+When comparing a bipolar identity hypervector against this unbound bundle, the dot product divided by its dimensionality ($D$) gives an approximate measure of membership. A true member has a self-match contribution of 1, while comparisons with unrelated hypervectors contribute noise centred around 0. **Binding is reversible, but recovering the individual members of a bundle is a different challenge.** Bundling hundreds of relationships together increases the amount of noise until some identities become difficult to distinguish.
+
+Rather than increase the dimensionality of every hypervector, we split large neighbourhoods into smaller bundles, each containing at most 32 relationships. Think of how retrieval-augmented generation (RAG) splits long documents into independently searchable passages. For example, the [original RAG paper by Lewis et al. (2020), Section 3](https://arxiv.org/abs/2005.11401) split Wikipedia articles into disjoint 100-word passages. Here, we chunk relationships rather than text, and each chunk retains the identity of its parent node.
+
+| USA affiliation recovery | One bundle | 12 chunks |
+| --- | ---: | ---: |
+| True neighbours recovered | 363/384 | 384/384 |
+| False positives | 162 | 0 |
+| Missed neighbours | 21 | 0 |
+
+We unbind each chunk independently, recover scholar IDs above a score of 0.5 and take their union. The unchunked baseline uses the same threshold. For approximately independent random bipolar terms, the standard deviation of the noise when testing an unrelated identity is approximately $\sqrt{B / D}$, where $B$ is the number of relationships in the bundle. At $D = 4096$, the noise scale falls from roughly 0.31 for 384 relationships to 0.088 for 32. This explains why the threshold works so much better with smaller chunks in this experiment.
+
+#### Q3b. Given a few neighbours, can we identify a supernode even if one clue is wrong?
+
+Now reverse the question. Instead of knowing the country and recovering its scholars, suppose we have four scholar IDs and want to identify the country that best matches them. Three are affiliated with the USA, while the fourth is affiliated with Germany. We do not tell the retrieval system which clue is wrong for the intended country.
+
+In the unchunked approach, we bundle the four role-bound clues into one query hypervector and compare it against the country hypervectors. But noise from the large neighbourhood and the bundled query accumulates, making the score less reliable.
+
+We can instead borrow an idea from [ColBERT (Khattab and Zaharia, 2020), Section 3](https://arxiv.org/abs/2004.12832). ColBERT keeps separate contextualized embeddings for query and document tokens. At scoring time, each query token finds its strongest match among the document tokens, and those maximum similarities are summed to produce a relevance score. This is known as **late interaction** with MaxSim. We adapt the same principle to role-bound relationship clues and structural hypervector chunks, with an additional threshold to reject weak matches.
+
+For each candidate country:
+
+1. **Compare:** Score one role-bound clue against every chunk of that country's neighbourhood using the dot product divided by $D$ (not cosine similarity).
+2. **Max:** Retain only the strongest chunk score for that clue. A scholar may be in any chunk, but we do not want to count that clue repeatedly.
+3. **Threshold:** Discard scores at or below 0.5 as insufficient evidence.
+4. **Sum:** Add the surviving scores for all four clues to rank the country.
+
+For example, these illustrative scores show how the process works. Only three of the USA's twelve chunks are shown; suppose none of the other chunks gives a higher score for any clue.
+
+| Clue | Chunk 1 | Chunk 5 | Chunk 9 | Best retained |
+| --- | ---: | ---: | ---: | ---: |
+| A | 1.04 | 0.11 | 0.02 | 1.04 |
+| B | 0.06 | 0.96 | -0.06 | 0.96 |
+| C | -0.04 | 0.05 | 1.02 | 1.02 |
+| D | 0.13 | -0.03 | 0.12 | 0 |
+
+The resulting score is 3.02, reflecting support for three of the four clues. More importantly, we can see which clues contributed to the ranking, even though they were stored in different chunks. The scores are in approximate matching-relationship units, not probabilities or exact counts.
+
+In the actual experiment, the USA scores **3.12**, Germany **0.98**, and all 25 other countries **0.00**. In contrast, the unchunked bundled query scores the USA 2.45.
+
+The key idea is that we do not need all the evidence to reside in one hypervector. We can identify the strongest evidence for each clue independently and combine it into a single candidate score. This enables partial-match retrieval over large neighbourhoods while preserving per-clue attribution. Exact graph queries remain available to verify the underlying relationships.
+
+<details>
+<summary>Formal scoring equation and experimental scope</summary>
+
+For a candidate node $u$, let $q$ denote a single role-bound clue, $c$ one of the node's structural hypervector chunks, and $\tau$ the match threshold (0.5 in this experiment). The per-clue score $m(q, u)$ is the maximum dimension-scaled dot product over the node's chunks if it exceeds the threshold, and zero otherwise:
 
 ```math
 \text{score}(u) = \sum_{q \in \text{clues}} m(q, u), \qquad
@@ -142,14 +195,20 @@ m(q, u) =
 \end{cases}
 ```
 
+Q3a isolates the effect of chunking on unbinding. Q3b changes both the representation (from one bundle to chunks) and query scoring (from one bundled query to separate, thresholded MaxSim scores), so its result demonstrates the combined method rather than isolating the contribution of chunking to ranking.
+
+Both experiments in [src/demo.py](src/demo.py) use temporary country tables derived from the affiliation records without modifying `nobel_network/`. They use exact LanceDB dot-product searches, not an approximate nearest-neighbour (ANN) index.
+
+</details>
+
 ## Deeper notes
 
 <details>
 <summary>Scaling structural hypervectors to millions of nodes</summary>
 
-- **Capacity ratio ($D / B$) and qualifying "exact":** Recovering `384/384` with `0` false positives holds at $N = 3{,}447$, $D = 4096$, and $B = 32$ ($D / B = 128$). At $N = 10\text{M}$ nodes, raise $D / B$ toward ~192 or verify shortlisted candidates in `lance-csr`. In [src/check.py](src/check.py), a 10,000-chunk zero-match hub (equivalent to degree 320,000) scores `0.00` under per-clue thresholded MaxSim ($\tau = 0.5$), strictly below a true 3-of-4 match.
+- **Capacity ratio ($D / B$) and qualifying "exact":** We recovered 384/384 neighbours with zero false positives at $N = 3{,}447$, $D = 4096$, and $B = 32$ ($D / B = 128$). Chunking reduces crosstalk but does not eliminate it. The 0.5 threshold is an empirical operating point, not a guarantee: as the number of candidates or chunks increases, so does the opportunity for a spurious maximum to exceed the threshold. For larger datasets, evaluate dimension, chunk capacity and threshold at the desired recall and false-positive rate, and verify shortlisted candidates in `lance-csr` when exact membership is required. In [src/check.py](src/check.py), an in-memory 10,000-chunk zero-match stress test (320,000 relationship term slots filled by sampling with replacement from a disjoint identity pool, not 320,000 distinct neighbours) scores `0.00` under per-clue thresholded MaxSim ($\tau = 0.5$), below the true 3-of-4 match. This is a stress test of the scoring rule, not a LanceDB scalability benchmark.
 - **Role division at scale:** Keep `lance-csr` for deterministic multi-hop traversals and exact-ID clue counting; keep unchunked `structure_hv` for node-to-node structural similarity ($S_u \cdot S_v$). At 10M+ nodes, you do not scan or ANN-index `identity_hv` (orthogonal noise resists ANN pruning); instead, regenerate clue identities on demand from a stable `source_id` hash seed.
-- **ANN indexing and storage:** Our `float16` columns support LanceDB `IVF_PQ` with `dot` distance (avoid `cosine` on unnormalized `structure_hv`, since dividing by degree norm penalizes higher-degree matches). Note that `IVF_PQ` prunes chunked supernodes effectively when neighbours are grouped by community before chunking, whereas arbitrary random chunks degrade IVF recall. Upcoming Lance format 2.3 with `pcodec` numerical compression shrinks integer-valued hypervectors 4x to 15x losslessly once stabilized in LanceDB.
+- **ANN indexing and storage:** For larger graphs, LanceDB's `IVF_PQ` with `dot` distance is a candidate to evaluate on our `float16` columns. Cosine normalization changes the matching-term score by dividing by the bundle norm, which depends on degree. Whether grouping neighbours by community before chunking improves ANN recall and pruning compared with arbitrary chunking is a separate experiment. Q3 does not measure ANN performance. Upcoming Lance format 2.3 with `pcodec` numerical compression may offer additional storage savings for these integer-valued hypervectors once stabilized in LanceDB.
 
 </details>
 
