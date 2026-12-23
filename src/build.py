@@ -1,10 +1,10 @@
 """Build the single-copy LanceDB tables (Scholar and MENTORED) for all three lenses.
 
-Scholar stores four vector/hypervector columns prefixed for easy discovery in DataProbe:
-- e1_text_emb:     768-d Nomic embedding of concatenated biographical fields (no scholar name).
-- e2_property_hv:  4096-d int16 MAP property hypervector (discrete roles + Rademacher motivation).
-- s0_identity_hv:  4096-d random bipolar int16 identity signature per scholar.
-- e3_structure_hv: 4096-d int16 MAP directed mentorship neighbourhood hypervector.
+Scholar stores four vector and hypervector columns:
+- text_emb:     768-d Nomic embedding of concatenated biographical fields (no scholar name).
+- property_hv:  4096-d int16 MAP property hypervector (discrete roles + Rademacher motivation).
+- identity_hv:  4096-d random bipolar int16 identity handle per scholar (for unbinding/cleanup).
+- structure_hv: 4096-d int16 MAP directed mentorship neighbourhood hypervector.
 """
 
 import json
@@ -36,8 +36,8 @@ SCHOLAR_SCHEMA = pa.schema(
         ("affiliations", pa.string()),
         ("motivation", pa.string()),
         ("profile_text", pa.string()),
-        ("e1_text_emb", pa.list_(pa.float32(), EMB_DIM)),
-        ("e2_property_hv", pa.list_(pa.float16(), DIM)),
+        ("text_emb", pa.list_(pa.float16(), EMB_DIM)),
+        ("property_hv", pa.list_(pa.float16(), DIM)),
     ]
 )
 MENTORED_SCHEMA = pa.schema([("mentor_id", pa.int64()), ("mentee_id", pa.int64())])
@@ -118,29 +118,29 @@ def main():
     motivations = [_motivation(s) for s in scholars]
 
     model = embedder()
-    # Store NULL in e1_text_emb for the 2,721 non-laureates who have no biographical attributes.
+    # Store NULL in text_emb for the 2,721 non-laureates who have no biographical attributes.
     # Embedding an empty string for every non-laureate would stack 79% of rows on one identical
     # vector, hijacking PC1 in DataProbe's 3D SVD view and squishing the 726 laureates into a
     # thin cluster; both LanceDB search and DataProbe natively skip NULL vector rows.
     laureate_indices = [i for i, s in enumerate(scholars) if s["type"] == "laureate"]
-    laureate_e1_embs = list(
+    laureate_text_embs = list(
         model.embed(["search_document: " + profile_texts[i] for i in laureate_indices])
     )
-    e1_embs: list[object] = [None] * len(scholars)
-    for idx, emb in zip(laureate_indices, laureate_e1_embs, strict=True):
-        e1_embs[idx] = emb
+    text_embs: list[object] = [None] * len(scholars)
+    for idx, emb in zip(laureate_indices, laureate_text_embs, strict=True):
+        text_embs[idx] = emb.astype("float16")
 
-    # Embed Nobel motivations only for laureates to feed e2_property_hv's Rademacher projection.
+    # Embed Nobel motivations only for laureates to feed property_hv's Rademacher projection.
     laureate_mot_embs = list(
         model.embed(["search_document: " + motivations[i] for i in laureate_indices])
     )
     mot_emb_by_idx = dict(zip(laureate_indices, laureate_mot_embs, strict=True))
 
-    # Stream e2_property_hv into a float16 Arrow column without building an N x D tensor.
-    e2_builder = Float16ColumnBuilder()
+    # Stream property_hv into a float16 Arrow column without building an N x D tensor.
+    prop_builder = Float16ColumnBuilder()
     for idx, record in enumerate(scholars):
-        e2_builder.append(encode_property_row(record, mot_emb_by_idx.get(idx)))
-    e2_col = e2_builder.finish()
+        prop_builder.append(encode_property_row(record, mot_emb_by_idx.get(idx)))
+    prop_col = prop_builder.finish()
 
     nodes = pa.Table.from_pydict(
         {
@@ -154,8 +154,8 @@ def main():
             "affiliations": [", ".join(_affiliations(s)) for s in scholars],
             "motivation": motivations,
             "profile_text": profile_texts,
-            "e1_text_emb": e1_embs,
-            "e2_property_hv": e2_col,
+            "text_emb": text_embs,
+            "property_hv": prop_col,
         },
         schema=SCHOLAR_SCHEMA,
     )
@@ -165,16 +165,16 @@ def main():
     db.create_table("Scholar", nodes, mode="overwrite", on_bad_vectors="null")
     db.create_table("MENTORED", edges.to_arrow().cast(MENTORED_SCHEMA), mode="overwrite")
 
-    # Export directed CSR arrays directly from MENTORED to encode s0 and e3 in place.
+    # Export directed CSR arrays directly from MENTORED to encode identity_hv and structure_hv.
     engine = graph_engine(use_csr=False)
     graph = engine.export_graph(["MENTORED"], directed=True)
     if len(graph.out_indices) != len(edges):
         raise ValueError("Expected one MENTORED row per distinct, valid mentor and mentee pair.")
 
-    s0_col = vectors_to_float16_column(identity_hv(u) for u in range(graph.num_nodes))
-    e3_col = vectors_to_float16_column(_stream_structures(graph))
-    engine.write_node_column(graph, "s0_identity_hv", s0_col)
-    engine.write_node_column(graph, "e3_structure_hv", e3_col)
+    identity_col = vectors_to_float16_column(identity_hv(u) for u in range(graph.num_nodes))
+    structure_col = vectors_to_float16_column(_stream_structures(graph))
+    engine.write_node_column(graph, "identity_hv", identity_col)
+    engine.write_node_column(graph, "structure_hv", structure_col)
 
     print(
         f"Built {STORE}: {len(nodes)} Scholars ({len(laureate_indices)} laureates), "
